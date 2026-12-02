@@ -8,6 +8,16 @@ Structural Blackbox : 結合 LLM 與操作相依圖，自動產生涵蓋多種�
 
 Behavioral Blackbox : 進一步透過 LLM 模擬前端互動流程，生成 Gherkin 行為腳本，再轉化為貼近實際操作行為的測試案例。
 
+# 版本
+
+每個版本有一個 Git 標籤，可以用 `git checkout <標籤>` 切換：
+
+| 標籤 | 版本 | 說明 |
+|---|---|---|
+| `v1-handover` | 學長交接的版本 | 原版：LLM 產生 Karate 腳本，用 Maven 另外執行 Karate 驗證 |
+| `v2-early` | 初階版本 | 加上程式修復與語法偵錯、LLM 修復、HTTP 探測、Swagger 完整度檢查與互動修復、等價劃分策略；修改 prompt 和前端 |
+| `v3-cmc` | CMC 論文的版本 | 單一流程：LLM 產生腳本、LLM 修復、自寫的 HTTP 探測 |
+| `v4-current` | 現在的版本 | A 線（LLM 腳本骨架）與 B 線（參數表）並行；B 線用 BCC＋參數依賴產生參數並送真實請求驗證；Karate 引擎執行與修復；案例分級（`@important`、`@medium`、`@minor`）。說明在 `docs/` |
 
 # 環境需求
 
@@ -15,6 +25,13 @@ Spring Boot
 
 Karate
 
-# Tonken Key
+# API Key
 
-在 /application.properties 中，請自行更改成使用者的 Key
+Key 不放在程式裡。`src/main/resources/application.properties` 從環境變數讀取：
+
+```powershell
+$env:OPENAI_API_KEY = "你的 OpenAI key"
+$env:ANTHROPIC_API_KEY = "你的 Anthropic key"   # 用 Claude 時才需要
+```
+
+設定後再啟動 LATGA（`Start.LATGAexecutor`）。
