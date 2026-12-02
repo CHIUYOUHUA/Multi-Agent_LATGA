@@ -4,6 +4,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.context.annotation.ComponentScan;
+import com.intuit.karate.RuntimeHook;
+import com.intuit.karate.core.ScenarioRuntime;
+import com.intuit.karate.http.HttpRequest;
+import com.intuit.karate.http.Response;
 
 /**
  * Karate測試生成工具主程式 - Web 版本
@@ -43,8 +47,8 @@ public class LATGAexecutor {
                 .run(args);
 
         System.out.println(" LATGA Web 伺服器啟動完成！");
-        System.out.println(" 訪問網址：http://localhost:8080");
-        System.out.println(" API 文檔：http://localhost:8080/api-docs");
+        System.out.println(" 訪問網址：http://localhost:8000");
+        System.out.println(" API 文檔：http://localhost:8000/api-docs");
 
         displayWebWelcomeMessage();
     }
@@ -57,7 +61,7 @@ public class LATGAexecutor {
             System.out.println(" 正在配置 Web 環境...");
 
             // 設定系統屬性
-            System.setProperty("server.port", "8080");
+            System.setProperty("server.port", "8000");
             System.setProperty("spring.servlet.multipart.max-file-size", "50MB");
             System.setProperty("spring.servlet.multipart.max-request-size", "50MB");
 
@@ -115,17 +119,17 @@ public class LATGAexecutor {
         System.out.println("    Karate-Merger 模式：FEATURE (Karate 測試檔案)");
         System.out.println();
         System.out.println(" 使用方式：");
-        System.out.println("   1. 開啟瀏覽器訪問 http://localhost:8080");
+        System.out.println("   1. 開啟瀏覽器訪問 http://localhost:8000");
         System.out.println("   2. 選擇檔案和執行模式");
         System.out.println("   3. 點擊執行生成");
         System.out.println("   4. 下載結果檔案");
         System.out.println();
         System.out.println(" 專用工具頁面：");
-        System.out.println("    主頁面：http://localhost:8080/");
-        System.out.println("    EditorGPT：http://localhost:8080/editorgpt");
-        System.out.println("    Karate 合併：http://localhost:8080/karate-merger");
-        System.out.println("    使用說明：http://localhost:8080/help");
-        System.out.println("    API 文檔：http://localhost:8080/api-docs");
+        System.out.println("    主頁面：http://localhost:8000/");
+        System.out.println("    EditorGPT：http://localhost:8000/editorgpt");
+        System.out.println("    Karate 合併：http://localhost:8000/karate-merger");
+        System.out.println("    使用說明：http://localhost:8000/help");
+        System.out.println("    API 文檔：http://localhost:8000/api-docs");
         System.out.println();
         System.out.println(" EditorGPT 配置：");
         System.out.println("    需要設置 OPENAI_API_KEY 環境變數");
@@ -151,9 +155,9 @@ public class LATGAexecutor {
         System.out.println("=".repeat(80));
         System.out.println();
         System.out.println(" 快速開始：");
-        System.out.println("   1. 測試系統狀態：curl http://localhost:8080/status");
-        System.out.println("   2. 檢查支援模式：curl http://localhost:8080/api/latga/modes");
-        System.out.println("   3. 測試合併功能：curl http://localhost:8080/api/latga/merge-status");
+        System.out.println("   1. 測試系統狀態：curl http://localhost:8000/status");
+        System.out.println("   2. 檢查支援模式：curl http://localhost:8000/api/latga/modes");
+        System.out.println("   3. 測試合併功能：curl http://localhost:8000/api/latga/merge-status");
         System.out.println();
         System.out.println(" 提示：如果您是第一次使用，建議先訪問 /help 查看詳細使用說明");
         System.out.println("=".repeat(80));

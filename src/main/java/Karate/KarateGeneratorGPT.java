@@ -72,10 +72,6 @@ public class KarateGeneratorGPT {
     private final HttpProbeValidator httpProbeValidator = new HttpProbeValidator();
     // ✅ v7.5：EP 策略決策已合併至 SwaggerConstraintAnalyzer
     private final SwaggerConstraintAnalyzer swaggerConstraintAnalyzer = new SwaggerConstraintAnalyzer();
-    // ✅ 新增：無 Swagger 約束的參數值，用 RL（Q-learning）挑選變異運算子學習
-    private final ParameterValueQLearner paramValueLearner = loadParamValueLearner();
-    // ✅ 新增：URL/路徑相關邏輯集中管理，答案從 Swagger 算出來，不讓 LLM 猜
-    private final DeterministicUrlResolver urlResolver = new DeterministicUrlResolver();
     // ✅ v7.5 新增：端點覆蓋率分析器
     private final KarateCoverageReporter coverageReporter = new KarateCoverageReporter();
 
@@ -291,14 +287,14 @@ public class KarateGeneratorGPT {
                             }
                         }
                         // ─────────────────────────────────────────────────────────────
-                        regeneratedContent = KarateScriptPostProcessor.quoteParamPlaceholders(regeneratedContent);
-                        regeneratedContent = KarateScriptPostProcessor.fixClientInputAssertions(regeneratedContent);
-                        regeneratedContent = KarateScriptPostProcessor.fixNameAssertionMismatch(regeneratedContent);
-                        regeneratedContent = KarateScriptPostProcessor.fixYearColumnFormat(regeneratedContent);
-                        regeneratedContent = KarateScriptPostProcessor.removeNonExistentEndpointScenarios(
+                        regeneratedContent = quoteParamPlaceholders(regeneratedContent);
+                        regeneratedContent = fixClientInputAssertions(regeneratedContent);
+                        regeneratedContent = fixNameAssertionMismatch(regeneratedContent);
+                        regeneratedContent = fixYearColumnFormat(regeneratedContent);
+                        regeneratedContent = removeNonExistentEndpointScenarios(
                                 regeneratedContent, extractSwaggerContent(mutableFileList, true));
-                        regeneratedContent = KarateScriptPostProcessor.cleanExamplesValues(regeneratedContent);
-                        regeneratedContent = KarateScriptPostProcessor.deduplicateAndValidateScenarios(regeneratedContent);
+                        regeneratedContent = cleanExamplesValues(regeneratedContent);
+                        regeneratedContent = deduplicateAndValidateScenarios(regeneratedContent);
                         versionManager.saveVersion("v1.5", regeneratedContent, "Global Q&A regen");
                         verifiedContent = regeneratedContent;
 
@@ -309,7 +305,7 @@ public class KarateGeneratorGPT {
                         }
                         verifiedContent = injectBackgroundIfMissing(verifiedContent, mutableFileList);
                         verifiedContent = ensureScenarioNumbers(verifiedContent);
-                        String preStage2 = KarateScriptPostProcessor.splitMixedStatusAssertions(verifiedContent);
+                        String preStage2 = splitMixedStatusAssertions(verifiedContent);
                         if (!preStage2.equals(verifiedContent)) {
                             System.out.println("[STAGE 1.5] Mixed assertions corrected before Stage 2");
                             verifiedContent = preStage2;
@@ -330,13 +326,7 @@ public class KarateGeneratorGPT {
 
             String swaggerContent = extractSwaggerContent(mutableFileList, true);
             String finalContent = performStage2Validation(
-                    verifiedContent, swaggerContent, customPrompt, mutableFileList);
-
-            // ✅ 新增：修正 Given path 的靜態片段，讓路徑結構跟 Swagger 定義一致，
-            //    不讓 LLM 自己決定路徑該長什麼樣（只修結構，不動 <param> 佔位符）
-            if (regexAnalysisResult != null && !regexAnalysisResult.getOperations().isEmpty()) {
-                finalContent = urlResolver.fixPathLinesInScript(finalContent, regexAnalysisResult.getOperations());
-            }
+                    verifiedContent, swaggerContent, customPrompt);
 
             // 步驟 11：暫存 v2.0
             System.out.println("\n 步驟 11：暫存 v2.0（最終版）");
@@ -431,9 +421,9 @@ public class KarateGeneratorGPT {
 
         workingContent = injectBackgroundIfMissing(workingContent, fileDataList);
         // v7.6 新增：確保每個 Scenario 都有能打到正確端點的 Given path，避免「有 Background url 但沒 path」的假覆蓋
-        workingContent = KarateScriptPostProcessor.ensureScenarioPathsExist(workingContent, extractSwaggerContent(fileDataList, true));
+        workingContent = ensureScenarioPathsExist(workingContent, extractSwaggerContent(fileDataList, true));
         workingContent = ensureScenarioNumbers(workingContent);
-        workingContent = KarateScriptPostProcessor.deduplicateAndValidateScenarios(workingContent);
+        workingContent = deduplicateAndValidateScenarios(workingContent);
 
         System.out.println("\n 步驟 7：暫存 v1.1（語法修復版）");
         versionManager.saveVersion("v1.1", workingContent, "第一階段修正完成");
@@ -449,9 +439,9 @@ public class KarateGeneratorGPT {
     private static final int MAX_REPAIR_ITERATIONS = 3;
 
     private String performStage2Validation(String phase1Content, String swaggerContent,
-                                           String customPrompt, List<FileData> fileDataList) {
+                                           String customPrompt) {
         // Pre-pass: fix mixed assertions before HTTP probe
-        String preCleaned = KarateScriptPostProcessor.splitMixedStatusAssertions(phase1Content);
+        String preCleaned = splitMixedStatusAssertions(phase1Content);
         if (!preCleaned.equals(phase1Content)) {
             System.out.println("[STAGE 2 PRE] Mixed assertions corrected before HTTP probe");
             phase1Content = preCleaned;
@@ -471,10 +461,10 @@ public class KarateGeneratorGPT {
         // v7.6 新增：探測不到任何 mismatch 時，主動確認是不是因為根本沒 Scenario 打得到端點
         // （避免「HttpProbe 找不到可探測端點」跟「覆蓋率報告 100%」同時出現卻沒人發現的矛盾）
         if (probeReport.mismatches.isEmpty()) {
-            Set<String> swaggerPathsForCheck = KarateScriptPostProcessor.extractSwaggerPaths(swaggerContent);
-            int totalScenarios = KarateScriptPostProcessor.countScenarios(phase1Content);
-            long resolvableScenarios = KarateScriptPostProcessor.splitIntoScenarioBlocks(phase1Content).stream()
-                    .filter(block -> KarateScriptPostProcessor.scenarioHasResolvablePath(block, swaggerPathsForCheck))
+            Set<String> swaggerPathsForCheck = extractSwaggerPaths(swaggerContent);
+            int totalScenarios = countScenarios(phase1Content);
+            long resolvableScenarios = splitIntoScenarioBlocks(phase1Content).stream()
+                    .filter(block -> scenarioHasResolvablePath(block, swaggerPathsForCheck))
                     .count();
 
             if (totalScenarios > 0 && !swaggerPathsForCheck.isEmpty() && resolvableScenarios == 0) {
@@ -510,16 +500,8 @@ public class KarateGeneratorGPT {
 
         for (int iter = 1; iter <= MAX_REPAIR_ITERATIONS; iter++) {
             System.out.println("\n[STEP 10] LLM Repair (iteration " + iter + "/" + MAX_REPAIR_ITERATIONS + ")");
-            String fixed = fixDynamicErrors(working, responsesResult, probeReport, customPrompt, swaggerContent, fileDataList);
+            String fixed = fixDynamicErrors(working, responsesResult, probeReport, customPrompt, swaggerContent);
 
-            // ✅ 修正：Stage 2 已經有真實 HttpProbe 證據，不要讓 Fixer 的名稱語義
-            //    翻轉規則（看到 Scenario 名稱有 "invalid" 就強制改負向全集）
-            //    蓋掉剛根據真實回應修正好的斷言，否則會跟 LLM 的修正互相拉扯、
-            //    導致 Remaining 數字無法收斂甚至越修越多。
-            // ✅ 修正：不再跳過名稱語義規則——負向 Scenario 就該死咬 4xx 全集、
-            //    正向就該死咬 2xx 全集，這是測試案例的規範。真正的修法在
-            //    fixDynamicErrors() 裡：不要把「API 真實行為不符合規範」
-            //    誤判成「腳本斷言寫錯」送給 LLM 去改，兩者是不同的問題。
             KarateScriptFixer.FixResult fr = scriptFixer.fixKarateScript(fixed);
             if (fr.isSuccess() && fr.getFixCount() > 0) {
                 fixed = fr.getFixedContent();
@@ -596,186 +578,11 @@ public class KarateGeneratorGPT {
      *   ② 負向測試拿到 2xx     → 這是 API Bug！保留現有斷言，加上 # API_BUG 標記
      *   ③ 任何測試的 2xx 斷言少寫了 Swagger 定義的其他 2xx → 補全多碼斷言
      */
-    /**
-     * ✅ 修正：Stage 2 修正邏輯改為「只把有問題的 Scenario 切出來給 LLM 修」，
-     * 其餘 Scenario 維持原樣不動，不再整份腳本重新丟給 LLM。
-     *
-     * 修正前的問題（對應 log 裡的迴歸現象）：
-     *   Stage 2 一開始只探測到 2 個真實 mismatch（Issues found: 2），
-     *   但把整份腳本丟給 LLM「修正」一輪之後，再探測卻變成 24 個問題（Remaining: 24）——
-     *   代表 LLM 在「修正」的過程中，連帶把本來沒問題的 Scenario 也改壞了。
-     *   這是因為原本的作法把完整腳本當一整塊文字丟給 LLM，即使 prompt 裡寫了
-     *   「只修正有問題的 Scenario」，LLM 仍然會在重新輸出整份內容時無意間
-     *   改動其他本來正確的部分。
-     *
-     * 修正方式：比照 Phase 1（步驟 5）已經在用的做法——用 ScenarioExtractor 把
-     * 「正確」跟「有問題」的 Scenario 切開，只把有問題的那幾個連同具體問題描述
-     * 交給 ScenarioLLMFixer 修，正確的部分原封不動組回去，LLM 沒有機會動到它們。
-     */
-    /**
-     * ✅ 新增：判斷這筆 mismatch 是不是「腳本斷言已經完全符合規範（負向 Scenario
-     * 就是斷言 4xx 全集、正向就是斷言 2xx 全集），只是真實 API 剛好沒有照規範
-     * 表現」。這種情況不該送給 LLM 去「修」——沒有東西是壞的，腳本斷言本身
-     * 是對的，是 API 的行為不符合預期，維持嚴格斷言、讓這個發現被記錄下來
-     * 才是正確做法。
-     *
-     * 4xx 全集定義統一使用本檔案（KarateGeneratorGPT）自己的規範：
-     * [400, 401, 403, 404, 405, 409, 422, 429] —— 純 4xx，不含 5xx，不含 402。
-     * （跟 KarateScriptFixer 的 NEGATIVE_FULL 保持一致，避免兩邊標準對不上）
-     */
-    private boolean isConformingAssertionButNonConformingApi(HttpProbeValidator.ProbeResult r, String content) {
-        if (r.scenarioName == null || r.assertedCodes == null) return false;
-
-        String lowerName = r.scenarioName.toLowerCase();
-        boolean looksNegative = lowerName.contains("invalid") || lowerName.contains("negative")
-                || lowerName.contains("error") || lowerName.contains("missing")
-                || lowerName.contains("out of range") || lowerName.contains("below")
-                || lowerName.contains("above") || lowerName.contains("exceed")
-                || lowerName.contains("wrong") || lowerName.contains("bad");
-        boolean looksPositive = lowerName.contains("valid") && !looksNegative;
-
-        if (!looksNegative && !looksPositive) return false; // 名稱看不出方向，不敢認定，交給 LLM 判斷
-
-        Set<Integer> asserted = new HashSet<>(r.assertedCodes);
-        Set<Integer> negativeFull = new HashSet<>(Arrays.asList(400, 401, 403, 404, 405, 409, 422, 429));
-        Set<Integer> positiveFull = new HashSet<>(Arrays.asList(200, 201, 202, 204));
-
-        if (looksNegative && asserted.equals(negativeFull)) return true;
-        if (looksPositive && asserted.equals(positiveFull)) return true;
-        return false;
-    }
-
     private String fixDynamicErrors(String content,
                                     SwaggerResponsesAnalyzer.AnalysisResult responsesResult,
                                     HttpProbeValidator.ProbeReport probeReport,
                                     String customPrompt,
-                                    String swaggerContent,
-                                    List<FileData> fileDataList) {
-
-        // 過濾假陽性（URL 含 <param> 殘留 或 '' 空字串）
-        List<HttpProbeValidator.ProbeResult> trueMismatches = new ArrayList<>();
-        // ✅ 新增：分開記錄「API 真實行為不符合規範」的案例——這種不是腳本寫錯，
-        //    是黑箱測試挖到的真實 API 缺陷（例如宣稱驗證輸入，實際上沒有），
-        //    不該被 LLM「修正」成遷就 API 的寬鬆斷言，維持原本嚴格的 4xx/2xx
-        //    全集斷言，讓它保留成一筆有價值的發現記錄下來。
-        List<HttpProbeValidator.ProbeResult> apiNonConformance = new ArrayList<>();
-
-        for (HttpProbeValidator.ProbeResult r : probeReport.mismatches) {
-            if (r.url != null && (r.url.contains("<") || r.url.contains("''"))) {
-                System.out.println("  [Stage2] 跳過假陽性：" + r.url);
-                continue;
-            }
-            if (isConformingAssertionButNonConformingApi(r, content)) {
-                apiNonConformance.add(r);
-                System.out.println(String.format(
-                        "  [Stage2] 發現 API 行為缺陷（保留嚴格斷言，不送 LLM 修改）：%s %s "
-                                + "斷言=%s 實際=%d",
-                        r.method, r.url, r.assertedCodes, r.actualStatusCode));
-                continue;
-            }
-            trueMismatches.add(r);
-        }
-
-        boolean hasResponsesIssues = responsesResult.hasIssues();
-        boolean hasTrueMismatches  = !trueMismatches.isEmpty();
-
-        if (!hasResponsesIssues && !hasTrueMismatches) {
-            if (!apiNonConformance.isEmpty()) {
-                System.out.println(String.format(
-                        "  [Stage2] 過濾假陽性與 %d 筆 API 行為缺陷後無需 LLM 修正的問題，"
-                                + "腳本斷言維持嚴格規範", apiNonConformance.size()));
-            } else {
-                System.out.println("  [Stage2] 過濾假陽性後無真實問題，跳過 LLM 修正");
-            }
-            return content;
-        }
-
-        Set<String> errorScenarioNames = new HashSet<>();
-        trueMismatches.forEach(r -> errorScenarioNames.add(r.scenarioName));
-        responsesResult.issues.forEach(i -> errorScenarioNames.add(i.scenarioName));
-
-        List<ScenarioExtractor.Scenario> all = scenarioExtractor.parseScenarios(content);
-        Map<String, String> correctMap = new LinkedHashMap<>();
-        Map<String, String> errorMap = new LinkedHashMap<>();
-        for (ScenarioExtractor.Scenario s : all) {
-            if (errorScenarioNames.contains(s.getName())) {
-                errorMap.put(s.getName(), s.getContent());
-            } else {
-                correctMap.put(s.getName(), s.getContent());
-            }
-        }
-
-        if (errorMap.isEmpty()) {
-            System.out.println("  [Stage2] Scenario 名稱對不起來，找不到可分離的目標，"
-                    + "退回整份修正（可能改動到其他 Scenario，僅作為備援）");
-            return fixDynamicErrorsWholeScript(content, responsesResult, probeReport, customPrompt, swaggerContent);
-        }
-
-        System.out.println(String.format("  [Stage2] 只修正 %d 個有問題的 Scenario（%d 個維持原樣不動，不會被 LLM 觸碰）",
-                errorMap.size(), correctMap.size()));
-
-        Map<String, List<String>> problemsByScenario = new LinkedHashMap<>();
-        for (HttpProbeValidator.ProbeResult r : trueMismatches) {
-            int actual = r.actualStatusCode;
-            String correctAssertion;
-            if (actual >= 200 && actual < 300) {
-                correctAssertion = "改為 Then match [200, 201, 202, 204] contains responseStatus";
-            } else if (actual >= 400 && actual < 500) {
-                correctAssertion = "改為 Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
-            } else if (actual >= 500) {
-                correctAssertion = "改為 Then match [500, 502, 503] contains responseStatus";
-            } else {
-                correctAssertion = "無法判斷，請保留原斷言";
-            }
-            String msg = String.format("HTTP 探測：%s %s 現有斷言=%s 實際回傳=%d → %s",
-                    r.method, r.url, r.assertedCodes, actual, correctAssertion);
-            problemsByScenario.computeIfAbsent(r.scenarioName, k -> new ArrayList<>()).add(msg);
-        }
-        for (SwaggerResponsesAnalyzer.AnalysisIssue issue : responsesResult.issues) {
-            problemsByScenario.computeIfAbsent(issue.scenarioName, k -> new ArrayList<>())
-                    .add("[" + issue.type + "] " + issue.description);
-        }
-
-        String background = scenarioExtractor.extractBackground(content);
-        String featureLine = scenarioExtractor.extractFeatureLine(content);
-
-        String fixedBody;
-        try {
-            fixedBody = scenarioLlmFixer.fixProblematicScenarios(
-                    correctMap, errorMap, problemsByScenario, swaggerContent, background);
-        } catch (Exception e) {
-            System.err.println("  [Stage2] 局部修正失敗，退回整份修正備援: " + e.getMessage());
-            return fixDynamicErrorsWholeScript(content, responsesResult, probeReport, customPrompt, swaggerContent);
-        }
-
-        if (fixedBody == null || fixedBody.isBlank()) return content;
-
-        int originalLen = content.length();
-        int fixedLen = fixedBody.length();
-        double shrinkRatio = (originalLen > 0) ? (double) (originalLen - fixedLen) / originalLen : 0.0;
-        if (shrinkRatio > 0.35) {
-            System.out.printf("  ⚠️ [Stage2 行數守衛] 修正後內容縮水 %.0f%%（%d → %d 字元），請留意是否遺失內容%n",
-                    shrinkRatio * 100, originalLen, fixedLen);
-        }
-
-        String result = fixedBody.trim().startsWith("Feature:") ? fixedBody : (featureLine + "\n\n" + fixedBody);
-
-        // ✅ 修正：scenarioLlmFixer 重組回來的內容有時候會遺失 Background（含 base URL），
-        //    導致 Re-probing 階段出現「無法找到 base URL，跳過探測」，等於整個 Stage 2
-        //    後續的驗證都變成空跑。改用 urlResolver.ensureCorrectBackground()——
-        //    它不只處理「完全沒有 Background」，連「有 Background 但 URL 不對」
-        //    的情況也會直接覆蓋成 Swagger 算出來的正確值。
-        String correctBaseUrl = urlResolver.extractBaseUrl(swaggerContent);
-        result = urlResolver.ensureCorrectBackground(result, correctBaseUrl);
-
-        return result;
-    }
-
-    private String fixDynamicErrorsWholeScript(String content,
-                                               SwaggerResponsesAnalyzer.AnalysisResult responsesResult,
-                                               HttpProbeValidator.ProbeReport probeReport,
-                                               String customPrompt,
-                                               String swaggerContent) {
+                                    String swaggerContent) {
 
         // 過濾假陽性（URL 含 <param> 殘留 或 '' 空字串）
         List<HttpProbeValidator.ProbeResult> trueMismatches = new ArrayList<>();
@@ -1207,164 +1014,6 @@ public class KarateGeneratorGPT {
         return extractSwaggerContent(fileDataList, false);
     }
 
-    /**
-     * ✅ 新增：從檔案清單裡找出 ODG 內容（JSON nodes/edges 格式，或 .dot 檔）。
-     *    跟 extractSwaggerContent() 分開，因為 ODG 檔案不會有 "openapi"/"swagger"/"paths"
-     *    這些關鍵字，用同一套判斷邏輯會找不到。
-     */
-    /**
-     * ✅ 新增：載入持久化的 Q-table（跨次生成任務累積參數值學習經驗）。
-     * 檔案不存在或讀取失敗時，退回全新的學習器，不中斷生成流程。
-     */
-    private static ParameterValueQLearner loadParamValueLearner() {
-        try {
-            return ParameterValueQLearner.loadFromFile("qtable.json", 0.3, 0.15);
-        } catch (Exception e) {
-            System.err.println("   [RL] Q-table 載入失敗（" + e.getMessage() + "），使用全新學習器");
-            return new ParameterValueQLearner(0.3, 0.15);
-        }
-    }
-
-    /**
-     * ✅ 新增：請 LLM 針對單一參數生成「一個」語意種子值（不是多個候選）。
-     * 種子值本身不會直接被使用，後面會交給 MutationOperators 做系統化變形，
-     * 多樣性由變異運算子保證，不靠 LLM 生成多個候選。
-     */
-    private String generateSeedValueViaLlm(String paramName, String endpointKey) {
-        try {
-            String prompt = String.format(
-                    "針對 API 端點 \"%s\" 的參數 \"%s\"，請只回覆一個最符合語意的合理範例值，" +
-                            "不要任何說明文字、不要標點符號、不要引號，只回覆值本身。",
-                    endpointKey, paramName);
-            ChatResponse response = chatModel.call(new Prompt(prompt));
-            String seed = response.getResult().getOutput().getText().trim();
-            // 防止 LLM 多回了說明文字，只取第一行
-            return seed.split("\\R")[0].trim();
-        } catch (Exception e) {
-            System.err.println("   [RL] LLM 生成種子值失敗，使用預設種子: " + e.getMessage());
-            return "sample_" + paramName;
-        }
-    }
-
-    /**
-     * ✅ 新增：串起「Swagger 有約束直接用 / 無約束交給 RL」的完整分支邏輯。
-     * 對每個端點的每個參數，回傳一段可以直接塞進 prompt 的「參數該用什麼值」說明。
-     *
-     * 有約束 → 直接用 SwaggerConstraintAnalyzer 算出的合法值/不合法值，不進 RL。
-     * 無約束 → LLM 生成種子值 → Q-table 選變異運算子 → 送真實請求（若 base URL 可解析）→
-     *          更新 Q-table，重複 3 輪；每輪跑完立即存檔，不等 3 輪結束才存一次。
-     */
-    private String buildResolvedParamValuePrompt(String swaggerContent) {
-        if (regexAnalysisResult == null || regexAnalysisResult.getOperations().isEmpty()) return "";
-
-        String baseUrl = urlResolver.extractBaseUrl(swaggerContent);
-        boolean canProbe = !baseUrl.isBlank();
-        if (!canProbe) {
-            System.out.println("   [RL] 無法從 Swagger 解析 base URL，本次無約束參數只用 LLM 種子值，不做真實探測");
-        }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("═══ 【參數值指定，請直接使用，不需要自己另外猜測】═══\n\n");
-        boolean anyResolved = false;
-
-        for (ApiOperationExtractor.ApiOperation op : regexAnalysisResult.getOperations()) {
-            String endpointKey = op.getFullSignature(); // "METHOD /path"
-            List<SwaggerConstraintAnalyzer.ParamConstraint> allParams =
-                    swaggerConstraintAnalyzer.getAllParams(swaggerContent, endpointKey);
-            if (allParams.isEmpty()) continue;
-
-            // ✅ 修正 Bug1：先把這個端點「所有路徑參數」的安全預設值算好，
-            //    測試某個參數時（不管它是 path 還是 query），路徑上其他參數
-            //    都要填入合法值，URL 才會是完整可送出的，不能放著 {width} 這種
-            //    模板佔位符原封不動送出去。
-            Map<String, String> pathDefaults = new LinkedHashMap<>();
-            for (SwaggerConstraintAnalyzer.ParamConstraint p : allParams) {
-                if (!"path".equals(p.in)) continue;
-                java.util.Optional<SwaggerConstraintAnalyzer.ParamConstraint> c =
-                        swaggerConstraintAnalyzer.getParamConstraint(swaggerContent, endpointKey, p.name);
-                pathDefaults.put(p.name, c.isPresent() ? swaggerConstraintAnalyzer.pickValidValue(c.get()) : "1");
-            }
-
-            for (SwaggerConstraintAnalyzer.ParamConstraint pc : allParams) {
-                java.util.Optional<SwaggerConstraintAnalyzer.ParamConstraint> constrained =
-                        swaggerConstraintAnalyzer.getParamConstraint(swaggerContent, endpointKey, pc.name);
-
-                if (constrained.isPresent()) {
-                    // 有約束 → 直接算好的值，不進 RL
-                    String validValue = swaggerConstraintAnalyzer.pickValidValue(constrained.get());
-                    String invalidValue = swaggerConstraintAnalyzer.pickInvalidValue(constrained.get());
-                    sb.append(String.format("  %s 參數 '%s'：Swagger 有約束 → 合法值用 '%s'，不合法值用 '%s'\n",
-                            endpointKey, pc.name, validValue, invalidValue));
-                    anyResolved = true;
-                    continue;
-                }
-
-                // 無約束 → LLM 種子值 + RL 變異運算子選擇
-                String seed = generateSeedValueViaLlm(pc.name, endpointKey);
-                String bestCandidate = seed;
-
-                // header 參數不透過 URL 探測（HttpProbeValidator 目前只組 URL，不組 header），
-                // 只用 LLM 種子值，不進 RL 迴圈，避免探測出無意義的結果
-                boolean probableViaUrl = canProbe && ("path".equals(pc.in) || "query".equals(pc.in));
-
-                if (probableViaUrl) {
-                    final boolean isPathParam = "path".equals(pc.in);
-                    for (int round = 1; round <= 3; round++) {
-                        final String seedFinal = seed;
-                        ParameterValueQLearner.RoundResult result = paramValueLearner.runOneRound(
-                                endpointKey, pc.name, seedFinal,
-                                candidateValue -> {
-                                    String fullUrl = urlResolver.buildProbeUrl(baseUrl, op.getPath(), pathDefaults,
-                                            pc.name, candidateValue, isPathParam);
-                                    if (fullUrl == null) return -1;
-                                    return httpProbeValidator.probeUrl(op.getMethod(), fullUrl);
-                                }
-                        );
-                        bestCandidate = result.candidateValue;
-                        System.out.println(String.format(
-                                "   [RL] %s 參數 '%s'(%s) 第 %d 輪：運算子=%s 值='%s' 狀態碼=%d reward=%.2f",
-                                endpointKey, pc.name, pc.in, round, result.operatorName,
-                                result.candidateValue, result.statusCode, result.reward));
-                        try {
-                            paramValueLearner.saveToFile("qtable.json"); // 每輪立即存檔
-                        } catch (Exception e) {
-                            System.err.println("   [RL] Q-table 存檔失敗: " + e.getMessage());
-                        }
-                    }
-                } else if (!canProbe) {
-                    // 沒有 base URL，維持舊行為說明
-                } else {
-                    System.out.println(String.format(
-                            "   [RL] %s 參數 '%s' 是 header 參數，無法透過 URL 探測，僅用 LLM 種子值", endpointKey, pc.name));
-                }
-
-                sb.append(String.format("  %s 參數 '%s'（%s）：Swagger 無約束 → 建議值用 '%s'\n",
-                        endpointKey, pc.name, pc.in, bestCandidate));
-                anyResolved = true;
-            }
-        }
-
-        if (!anyResolved) return "";
-        sb.append("\n");
-        return sb.toString();
-    }
-
-    /**
-     * 從檔案清單裡找出 ODG 內容（JSON nodes/edges 格式，或 .dot 檔）。
-     * 跟 extractSwaggerContent() 分開，因為 ODG 檔案不會有 "openapi"/"swagger"/"paths"
-     * 這些關鍵字，用同一套判斷邏輯會找不到。
-     */
-    private String extractOdgContent(List<FileData> fileDataList) {
-        for (FileData file : fileDataList) {
-            String content = file.getContent();
-            String fn = file.getFileName().toLowerCase();
-            boolean looksLikeOdgJson = content.contains("\"nodes\"") && content.contains("\"edges\"");
-            boolean looksLikeOdgDot = fn.endsWith(".dot") || fn.contains("odg");
-            if (looksLikeOdgJson || looksLikeOdgDot) return content;
-        }
-        return "";
-    }
-
     /** quiet=true 用於內部多次重複呼叫，不重複印出 log */
     private String extractSwaggerContent(List<FileData> fileDataList, boolean quiet) {
         List<FileData> candidates = new ArrayList<>();
@@ -1577,34 +1226,6 @@ public class KarateGeneratorGPT {
             System.err.println("   [EP策略] 分析失敗，略過: " + e.getMessage());
         }
 
-        // ✅ 新增：ODG 拓撲排序決定操作順序（確定性，不讓 LLM 自己猜）
-        //    有依賴關係的操作（例如要先建立資源才能刪除）會按照這個順序排列，
-        //    LLM 只需要照著順序安排 Scenario，不需要自己讀 ODG 推理先後關係。
-        String odgOrderPrompt = "";
-        try {
-            String odgContent = extractOdgContent(fileDataList);
-            if (!odgContent.isBlank()) {
-                List<ApiOperationExtractor.ApiOperation> orderedOps =
-                        apiOperationExtractor.extractOdgOperationsInOrder(odgContent);
-                if (!orderedOps.isEmpty()) {
-                    StringBuilder orderSb = new StringBuilder();
-                    orderSb.append("═══ 【操作順序，已由 ODG 相依關係計算完成，請直接遵守】═══\n\n");
-                    orderSb.append("以下順序已考慮操作之間的相依關係（例如需要先建立才能刪除），" +
-                            "請按照這個順序安排 Scenario，不需要自己重新判斷先後關係：\n");
-                    int idx = 1;
-                    for (ApiOperationExtractor.ApiOperation op : orderedOps) {
-                        orderSb.append("  ").append(idx++).append(". ").append(op.toString()).append("\n");
-                    }
-                    orderSb.append("\n若某個操作需要用到前一步驟建立的資源 id，" +
-                            "請在 Background 或前一個 Scenario 裡先取得該值並保留供後續使用。\n\n");
-                    odgOrderPrompt = orderSb.toString();
-                    System.out.println("   [ODG順序] 依拓撲排序注入 " + orderedOps.size() + " 個操作的順序至 prompt");
-                }
-            }
-        } catch (Exception e) {
-            System.err.println("   [ODG順序] 解析失敗，略過（不影響其餘生成流程）: " + e.getMessage());
-        }
-
         // 注入端點強制覆蓋清單（來自步驟 1 的 regex 分析結果）
         String endpointListPrompt = "";
         if (regexAnalysisResult != null && !regexAnalysisResult.getOperations().isEmpty()) {
@@ -1620,19 +1241,8 @@ public class KarateGeneratorGPT {
             System.out.println("   [端點清單] 注入 " + regexAnalysisResult.getOperations().size() + " 個端點至 prompt");
         }
 
-        // ✅ 新增：參數值分支解析（有約束直接用／無約束交給 RL 學習）
-        String resolvedValuePrompt = "";
-        try {
-            String swaggerForResolve = extractSwaggerContent(fileDataList, true);
-            resolvedValuePrompt = buildResolvedParamValuePrompt(swaggerForResolve);
-        } catch (Exception e) {
-            System.err.println("   [RL] 參數值解析失敗，略過（不影響其餘生成流程）: " + e.getMessage());
-        }
-
         String combinedPrompt = fewShotManager.buildCompletePrompt(
-                assertionRules + odgOrderPrompt + strategyPrompt + resolvedValuePrompt
-                        + endpointListPrompt + mainPrompt,
-                fileDataList, customPrompt);
+                assertionRules + strategyPrompt + endpointListPrompt + mainPrompt, fileDataList, customPrompt);
 
         System.out.println(" 正在分析文件並生成 Karate 測試案例...");
         ChatResponse response = chatModel.call(new Prompt(combinedPrompt));
@@ -1719,24 +1329,24 @@ public class KarateGeneratorGPT {
         if (extracted.isEmpty()) extracted = content;
 
         // Fix 1: quote param placeholder values (prevent JS subtraction errors)
-        extracted = KarateScriptPostProcessor.quoteParamPlaceholders(extracted);
+        extracted = quoteParamPlaceholders(extracted);
         // Fix 2: invalid-input scenarios must use 4xx, not 5xx
-        extracted = KarateScriptPostProcessor.fixClientInputAssertions(extracted);
+        extracted = fixClientInputAssertions(extracted);
         // Fix 3: correct reversed name-assertion pairs
-        extracted = KarateScriptPostProcessor.fixNameAssertionMismatch(extracted);
+        extracted = fixNameAssertionMismatch(extracted);
         // Fix A: correct year column containing YYYY-MM-DD / YYYY-MM
-        extracted = KarateScriptPostProcessor.fixYearColumnFormat(extracted);
+        extracted = fixYearColumnFormat(extracted);
         // Fix B: remove Scenarios whose path does not exist in the Swagger spec
         String swaggerForSave = extractSwaggerContent(fileDataList, true);
         // v7.6 新增：存檔前第二道防線，補上仍然缺少 Given path 的 Scenario（避免中途修正把 path 弄丟）
-        extracted = KarateScriptPostProcessor.ensureScenarioPathsExist(extracted, swaggerForSave);
-        extracted = KarateScriptPostProcessor.removeNonExistentEndpointScenarios(extracted, swaggerForSave);
+        extracted = ensureScenarioPathsExist(extracted, swaggerForSave);
+        extracted = removeNonExistentEndpointScenarios(extracted, swaggerForSave);
 
         // Order matters:
         //   1. deduplicateAndValidateScenarios
         //   2. KarateScriptFixer  (may expand partial 4xx lists into mixed full set)
         //   3. splitMixedStatusAssertions  (MUST run after Fixer)
-        extracted = KarateScriptPostProcessor.deduplicateAndValidateScenarios(extracted);
+        extracted = deduplicateAndValidateScenarios(extracted);
 
         KarateScriptFixer.FixResult fr = scriptFixer.fixKarateScript(extracted);
         String afterFixer = fr.isSuccess() ? fr.getFixedContent() : extracted;
@@ -1746,7 +1356,7 @@ public class KarateGeneratorGPT {
                     .forEach(f -> System.out.println("       - " + f));
         }
 
-        String afterSplit = KarateScriptPostProcessor.splitMixedStatusAssertions(afterFixer);
+        String afterSplit = splitMixedStatusAssertions(afterFixer);
 
         // Fix C: annotate # API_BUG on invalid-input scenarios returning 5xx
         //        (runs after deterministic assertion fix has already changed assertions to 5xx)
@@ -1754,7 +1364,7 @@ public class KarateGeneratorGPT {
         List<HttpProbeValidator.ProbeResult> saveMismatches = saveProbeReport.mismatches.stream()
                 .filter(r -> r.url == null || (!r.url.contains("<") && !r.url.contains("''")))
                 .collect(java.util.stream.Collectors.toList());
-        String finalContent = KarateScriptPostProcessor.annotateApiBugScenarios(afterSplit, saveMismatches);
+        String finalContent = annotateApiBugScenarios(afterSplit, saveMismatches);
 
         System.out.println("[SAVE] Writing file...");
         saveKarateFileDirectly(finalContent, customPrompt);
@@ -1947,9 +1557,9 @@ public class KarateGeneratorGPT {
             String issue = pass ? "" : failMap.get(name);
 
             json.append("{")
-                    .append("\"name\":\"").append(KarateScriptPostProcessor.escapeJson(name)).append("\",")
+                    .append("\"name\":\"").append(escapeJson(name)).append("\",")
                     .append("\"pass\":").append(pass).append(",")
-                    .append("\"issue\":\"").append(KarateScriptPostProcessor.escapeJson(issue)).append("\"")
+                    .append("\"issue\":\"").append(escapeJson(issue)).append("\"")
                     .append("}");
             if (i < scenarios.size() - 1) json.append(",");
         }
@@ -1985,6 +1595,975 @@ public class KarateGeneratorGPT {
         }
         System.out.println("  [Timeout] 使用者未回應，保留預設勾選（所有失敗項目）");
     }
+
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix 1: Quote param placeholder values to prevent JS evaluation errors
+    // ════════════════════════════════════════════════════════════════════════
+
+    private String quoteParamPlaceholders(String content) {
+        if (content == null || content.isEmpty()) return content;
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        int fixed = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if ((trimmed.startsWith("* param ") || trimmed.startsWith("And param ")
+                    || trimmed.startsWith("Given param ") || trimmed.startsWith("Then param "))
+                    && trimmed.contains(" = ")) {
+                String indent = line.substring(0, line.length() - line.stripLeading().length());
+                int eqIdx = trimmed.indexOf(" = ");
+                String keyword = trimmed.substring(0, eqIdx + 3);
+                String value   = trimmed.substring(eqIdx + 3).trim();
+                if (value.startsWith("<") && value.endsWith(">")) {
+                    out.append(indent).append(keyword).append("'").append(value).append("'").append("\n");
+                    fixed++;
+                    continue;
+                }
+                if (!value.startsWith("'") && !value.startsWith("\"")
+                        && value.contains("-")
+                        && !value.matches("\\d+\\s*-\\s*\\d+")
+                        && !value.contains("(") && !value.contains("#")) {
+                    out.append(indent).append(keyword).append("'").append(value).append("'").append("\n");
+                    fixed++;
+                    continue;
+                }
+            }
+            out.append(line).append("\n");
+        }
+        if (fixed > 0)
+            System.out.println("[PARAM-FIX] Quoted " + fixed + " param value(s)");
+        return out.toString();
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix 2: Correct 5xx assertions on client-input-error scenarios to 4xx
+    // ════════════════════════════════════════════════════════════════════════
+
+    private String fixClientInputAssertions(String content) {
+        if (content == null || content.isEmpty()) return content;
+        final String N4XX = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        final String N5XX_PATTERN = "match [500, 502, 503] contains responseStatus";
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        String lastScenarioName = "";
+        int fixed = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:"))
+                lastScenarioName = trimmed.toLowerCase();
+            if (trimmed.contains(N5XX_PATTERN)) {
+                boolean isClientError =
+                        lastScenarioName.contains("invalid") || lastScenarioName.contains("nonexistent")
+                                || lastScenarioName.contains("not found") || lastScenarioName.contains("bad format")
+                                || lastScenarioName.contains("wrong") || lastScenarioName.contains("above max")
+                                || lastScenarioName.contains("below min") || lastScenarioName.contains("above maximum")
+                                || lastScenarioName.contains("below minimum");
+                boolean isServerScenario =
+                        lastScenarioName.contains("server") || lastScenarioName.contains("5xx")
+                                || lastScenarioName.contains("service error") || lastScenarioName.contains("service failure");
+                if (isClientError && !isServerScenario) {
+                    String indent = line.substring(0, line.length() - line.stripLeading().length());
+                    out.append(indent).append("Then ").append(N4XX).append("\n");
+                    fixed++;
+                    System.out.println("[ASSERT-FIX] 5xx -> 4xx: " + lastScenarioName.substring(0, Math.min(60, lastScenarioName.length())));
+                    continue;
+                }
+            }
+            out.append(line).append("\n");
+        }
+        if (fixed > 0)
+            System.out.println("[ASSERT-FIX] Corrected " + fixed + " scenario(s)");
+        return out.toString();
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix 3: Correct reversed name-assertion pairs
+    // ════════════════════════════════════════════════════════════════════════
+
+    private String fixNameAssertionMismatch(String content) {
+        if (content == null || content.isEmpty()) return content;
+        final String POS  = "match [200, 201, 202, 204] contains responseStatus";
+        final String N4XX = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        String lastScenarioName = "";
+        int fixed = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:"))
+                lastScenarioName = trimmed.toLowerCase();
+            if (trimmed.contains("match") && trimmed.contains("contains responseStatus")) {
+                boolean assertsPositive = trimmed.contains("200") || trimmed.contains("201")
+                        || trimmed.contains("202") || trimmed.contains("204");
+                boolean asserts4xx = trimmed.contains("400") || trimmed.contains("401")
+                        || trimmed.contains("403") || trimmed.contains("404");
+                boolean asserts5xx = trimmed.contains("500") || trimmed.contains("502")
+                        || trimmed.contains("503");
+                boolean nameImpliesPositive =
+                        lastScenarioName.contains(" valid ") || lastScenarioName.endsWith(" valid")
+                                || lastScenarioName.contains("valid input") || lastScenarioName.contains("valid year")
+                                || lastScenarioName.contains("valid country") || lastScenarioName.contains("valid request")
+                                || lastScenarioName.contains("successful") || lastScenarioName.contains("positive");
+                boolean nameImpliesNegative =
+                        lastScenarioName.contains("invalid") || lastScenarioName.contains("incorrect")
+                                || lastScenarioName.contains("negative") || lastScenarioName.contains("bad format")
+                                || lastScenarioName.contains("wrong") || lastScenarioName.contains("not found")
+                                || lastScenarioName.contains("nonexistent") || lastScenarioName.contains("above max")
+                                || lastScenarioName.contains("below min") || lastScenarioName.contains("above maximum")
+                                || lastScenarioName.contains("below minimum") || lastScenarioName.contains("(4xx")
+                                || lastScenarioName.contains("4xx negative") || lastScenarioName.contains("5xx negative");
+                String indent = line.substring(0, line.length() - line.stripLeading().length());
+                if (nameImpliesPositive && !nameImpliesNegative && asserts4xx && !assertsPositive) {
+                    out.append(indent).append("Then ").append(POS).append("\n");
+                    fixed++;
+                    System.out.println("[NAME-FIX] valid-named scenario had 4xx -> changed to 2xx");
+                    continue;
+                }
+                if (nameImpliesNegative && !nameImpliesPositive && assertsPositive && !asserts4xx && !asserts5xx) {
+                    out.append(indent).append("Then ").append(N4XX).append("\n");
+                    fixed++;
+                    System.out.println("[NAME-FIX] invalid-named scenario had 2xx -> changed to 4xx");
+                    continue;
+                }
+            }
+            out.append(line).append("\n");
+        }
+        if (fixed > 0)
+            System.out.println("[NAME-FIX] Total reversed assertions corrected: " + fixed);
+        return out.toString();
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix A: Correct year column containing YYYY-MM-DD / YYYY-MM format
+    // ════════════════════════════════════════════════════════════════════════
+
+    private String fixYearColumnFormat(String content) {
+        if (content == null || content.isEmpty()) return content;
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        boolean inExamples = false;
+        boolean headerParsed = false;
+        List<Integer> yearColIndices = new ArrayList<>();
+        int fixed = 0;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.equals("Examples:") || trimmed.startsWith("Examples:")) {
+                inExamples = true; headerParsed = false; yearColIndices.clear();
+                out.append(line).append("\n"); continue;
+            }
+            if (inExamples && !trimmed.startsWith("|") && !trimmed.isEmpty()) {
+                inExamples = false; headerParsed = false; yearColIndices.clear();
+            }
+            if (inExamples && trimmed.startsWith("|")) {
+                String[] cells = trimmed.split("\\|", -1);
+                if (!headerParsed) {
+                    headerParsed = true;
+                    for (int i = 1; i < cells.length; i++)
+                        if (cells[i].trim().equalsIgnoreCase("year")) yearColIndices.add(i);
+                    out.append(line).append("\n"); continue;
+                }
+                if (!yearColIndices.isEmpty()) {
+                    String[] mutable = cells.clone();
+                    for (int idx : yearColIndices) {
+                        if (idx >= mutable.length) continue;
+                        String val = mutable[idx].trim();
+                        if (val.matches("\\d{4}-\\d{2}(-\\d{2})?")) {
+                            String fixedYear = val.substring(0, 4);
+                            mutable[idx] = " " + fixedYear + " ";
+                            fixed++;
+                            System.out.println("[YEAR-FIX] '" + val + "' -> '" + fixedYear + "'");
+                        }
+                    }
+                    String indent = line.substring(0, line.length() - line.stripLeading().length());
+                    out.append(indent).append(String.join("|", mutable).trim()).append("\n");
+                    continue;
+                }
+            }
+            out.append(line).append("\n");
+        }
+        if (fixed > 0) System.out.println("[YEAR-FIX] Fixed " + fixed + " year column value(s)");
+        return out.toString();
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix D: 補上遺失的 Given path（防止 Scenario 沒打到任何端點卻被判定為覆蓋）
+    // v7.6 新增
+    // ════════════════════════════════════════════════════════════════════════
+
+    /**
+     * 檢查每個 Scenario 是否有 `Given path` 指向真實存在的 Swagger path，
+     * 或 Scenario/Background 的 url 本身就含完整路徑。
+     * 若都沒有：
+     *   - 只有 1 個端點時，直接補上該端點的 path（最安全的情況）
+     *   - 多個端點時，用 Scenario 內 `param` 名稱去比對哪個端點的參數最吻合，補上對應 path
+     *   - 完全比對不出來時，不亂猜，插入警告註解讓人工檢查
+     */
+    private String ensureScenarioPathsExist(String content, String swaggerContent) {
+        if (content == null || content.isEmpty()) return content;
+        if (swaggerContent == null || swaggerContent.isEmpty()) {
+            System.out.println("[PATH-COMPLETE] 無 Swagger，跳過路徑補完檢查");
+            return content;
+        }
+
+        Set<String> swaggerPaths = extractSwaggerPaths(swaggerContent);
+        if (swaggerPaths.isEmpty()) {
+            System.out.println("[PATH-COMPLETE] 無法解析 Swagger paths，跳過");
+            return content;
+        }
+
+        Map<String, Set<String>> pathParamMap = new LinkedHashMap<>();
+        for (String p : swaggerPaths) {
+            pathParamMap.put(p, extractSwaggerParamNames(swaggerContent, p));
+        }
+
+        String[] lines = content.split("\n", -1);
+        List<String> out = new ArrayList<>();
+        List<String> buf = new ArrayList<>();
+        boolean inScenario = false;
+        int[] counters = new int[2]; // [0]=自動補上, [1]=無法判斷
+
+        for (String line : lines) {
+            String trimmed = line.trim();
+            boolean isStart = trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:");
+            if (isStart && inScenario) {
+                out.addAll(injectPathIfMissing(buf, swaggerPaths, pathParamMap, counters));
+                buf = new ArrayList<>();
+            }
+            if (isStart) inScenario = true;
+            if (inScenario) buf.add(line);
+            else out.add(line);
+        }
+        if (inScenario) out.addAll(injectPathIfMissing(buf, swaggerPaths, pathParamMap, counters));
+
+        if (counters[0] > 0)
+            System.out.println("[PATH-COMPLETE] 自動補上 " + counters[0] + " 個 Scenario 缺少的 Given path");
+        if (counters[1] > 0)
+            System.out.println("[PATH-COMPLETE] ⚠ " + counters[1] + " 個 Scenario 缺少 path 且無法判斷所屬端點，已標記警告，請人工檢查");
+
+        return String.join("\n", out);
+    }
+
+    private List<String> injectPathIfMissing(List<String> scenarioLines, Set<String> swaggerPaths,
+                                             Map<String, Set<String>> pathParamMap, int[] counters) {
+        if (scenarioHasResolvablePath(scenarioLines, swaggerPaths)) {
+            return scenarioLines;
+        }
+
+        Set<String> usedParams = new LinkedHashSet<>();
+        Pattern paramPattern = Pattern.compile("param\\s+(\\w+)\\s*=");
+        for (String l : scenarioLines) {
+            Matcher m = paramPattern.matcher(l.trim());
+            if (m.find()) usedParams.add(m.group(1));
+        }
+
+        String bestPath = null;
+        if (swaggerPaths.size() == 1) {
+            bestPath = swaggerPaths.iterator().next();
+        } else if (!usedParams.isEmpty()) {
+            int bestScore = 0;
+            for (Map.Entry<String, Set<String>> e : pathParamMap.entrySet()) {
+                Set<String> overlap = new HashSet<>(e.getValue());
+                overlap.retainAll(usedParams);
+                if (overlap.size() > bestScore) {
+                    bestScore = overlap.size();
+                    bestPath = e.getKey();
+                }
+            }
+        }
+
+        List<String> result = new ArrayList<>();
+        if (bestPath == null) {
+            counters[1]++;
+            for (int i = 0; i < scenarioLines.size(); i++) {
+                result.add(scenarioLines.get(i));
+                if (i == 0) result.add("    # ⚠ PATH-COMPLETE: 無法判斷此 Scenario 所屬端點，請人工補上 Given path");
+            }
+            return result;
+        }
+
+        counters[0]++;
+        for (int i = 0; i < scenarioLines.size(); i++) {
+            result.add(scenarioLines.get(i));
+            if (i == 0) result.add("    Given path '" + bestPath + "'");
+        }
+        return result;
+    }
+
+    private boolean scenarioHasResolvablePath(List<String> scenarioLines, Set<String> swaggerPaths) {
+        boolean hasPathStep = scenarioLines.stream().anyMatch(l -> {
+            String t = l.trim();
+            return t.startsWith("Given path") || t.startsWith("And path") || t.startsWith("* path");
+        });
+        if (hasPathStep) return true;
+
+        // Scenario 自己覆蓋了 url，且 url 本身已含完整路徑
+        return scenarioLines.stream().anyMatch(l -> {
+            String t = l.trim();
+            if (!t.startsWith("* url") && !t.startsWith("Given url")) return false;
+            return swaggerPaths.stream().anyMatch(p -> t.contains(p.replaceAll("[{}]", "")));
+        });
+    }
+
+    private Set<String> extractSwaggerParamNames(String swaggerContent, String path) {
+        Set<String> names = new LinkedHashSet<>();
+        int idx = swaggerContent.indexOf("\"" + path + "\"");
+        if (idx < 0) return names;
+        int braceStart = swaggerContent.indexOf('{', idx);
+        if (braceStart < 0) return names;
+        int depth = 0, end = braceStart;
+        for (int i = braceStart; i < swaggerContent.length(); i++) {
+            char c = swaggerContent.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') { depth--; if (depth == 0) { end = i; break; } }
+        }
+        Matcher m = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]+)\"")
+                .matcher(swaggerContent.substring(braceStart, end + 1));
+        while (m.find()) names.add(m.group(1));
+        return names;
+    }
+
+    private int countScenarios(String content) {
+        Matcher m = Pattern.compile("Scenario(?:\\s+Outline)?:", Pattern.CASE_INSENSITIVE).matcher(content);
+        int c = 0;
+        while (m.find()) c++;
+        return c;
+    }
+
+    private List<List<String>> splitIntoScenarioBlocks(String content) {
+        List<List<String>> blocks = new ArrayList<>();
+        List<String> buf = new ArrayList<>();
+        boolean inScenario = false;
+        for (String line : content.split("\n", -1)) {
+            String t = line.trim();
+            boolean isStart = t.startsWith("Scenario:") || t.startsWith("Scenario Outline:");
+            if (isStart && inScenario) { blocks.add(buf); buf = new ArrayList<>(); }
+            if (isStart) inScenario = true;
+            if (inScenario) buf.add(line);
+        }
+        if (inScenario) blocks.add(buf);
+        return blocks;
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix B: Remove Scenarios whose path does not exist in the Swagger spec
+    // ════════════════════════════════════════════════════════════════════════
+
+    private String removeNonExistentEndpointScenarios(String content, String swaggerContent) {
+        if (content == null || content.isEmpty()) return content;
+        if (swaggerContent == null || swaggerContent.isEmpty()) {
+            System.out.println("[PATH-VALID] No Swagger - skipping endpoint validation");
+            return content;
+        }
+        Set<String> swaggerPaths = extractSwaggerPaths(swaggerContent);
+        if (swaggerPaths.isEmpty()) {
+            System.out.println("[PATH-VALID] Could not parse Swagger paths - skipping");
+            return content;
+        }
+        System.out.println("[PATH-VALID] Valid Swagger paths: " + swaggerPaths.size());
+        swaggerPaths.forEach(p -> System.out.println("             • " + p));
+
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        List<String> scenarioBuf = new ArrayList<>();
+        boolean inScenario = false, skipThis = false;
+        int removed = 0;
+
+        for (String line : lines) {
+            String trimmed = line.trim();
+            boolean isStart = trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:")
+                    || trimmed.matches("#\\d+");
+            if (isStart) {
+                if (inScenario) {
+                    if (!skipThis) scenarioBuf.forEach(l -> out.append(l).append("\n"));
+                    else removed++;
+                    scenarioBuf.clear();
+                }
+                inScenario = true; skipThis = false;
+                scenarioBuf.add(line); continue;
+            }
+            if (!inScenario) { out.append(line).append("\n"); continue; }
+            if (!skipThis && trimmed.startsWith("Given path")) {
+                Matcher pm = Pattern.compile("path\\s+'([^']+)'").matcher(trimmed);
+                if (!pm.find()) pm = Pattern.compile("path\\s+\"([^\"]+)\"").matcher(trimmed);
+                if (pm.find()) {
+                    String scenarioPath = pm.group(1);
+                    String normalised = scenarioPath
+                            .replaceAll("<[^>]+>", "{param}").replaceAll("\\{[^}]+\\}", "{param}");
+                    boolean matched = swaggerPaths.stream().anyMatch(sp -> {
+                        String normSp = sp.replaceAll("\\{[^}]+\\}", "{param}");
+                        return normSp.equalsIgnoreCase(normalised);
+                    });
+                    if (!matched) {
+                        skipThis = true;
+                        System.out.println("[PATH-VALID] Removing non-existent endpoint: " + scenarioPath);
+                    }
+                }
+            }
+            scenarioBuf.add(line);
+        }
+        if (inScenario && !scenarioBuf.isEmpty()) {
+            if (!skipThis) scenarioBuf.forEach(l -> out.append(l).append("\n"));
+            else removed++;
+        }
+        if (removed > 0) System.out.println("[PATH-VALID] Removed " + removed + " scenario(s) with non-existent paths");
+        return out.toString();
+    }
+
+    private Set<String> extractSwaggerPaths(String swagger) {
+        Set<String> paths = new LinkedHashSet<>();
+        if (swagger == null || swagger.isEmpty()) return paths;
+
+        // ── JSON 格式：找到 "paths" 的值物件，然後逐一抓路徑 key ──────────────
+        // 使用更寬鬆的正則，允許 paths block 內有巢狀 {}
+        try {
+            int pathsIdx = swagger.indexOf("\"paths\"");
+            if (pathsIdx < 0) pathsIdx = swagger.indexOf("'paths'");
+            if (pathsIdx >= 0) {
+                int braceStart = swagger.indexOf('{', pathsIdx);
+                if (braceStart >= 0) {
+                    int depth = 0;
+                    int braceEnd = braceStart;
+                    for (int i = braceStart; i < swagger.length(); i++) {
+                        if (swagger.charAt(i) == '{') depth++;
+                        else if (swagger.charAt(i) == '}') {
+                            depth--;
+                            if (depth == 0) { braceEnd = i; break; }
+                        }
+                    }
+                    String block = swagger.substring(braceStart, braceEnd + 1);
+                    Matcher pathKey = Pattern.compile("\"(/[^\"]+)\"\\s*:").matcher(block);
+                    while (pathKey.find()) {
+                        String p = pathKey.group(1);
+                        // 排除非路徑的 key（如 description, summary 等）
+                        if (p.startsWith("/") && !p.contains("://")) paths.add(p);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // ── YAML 格式 fallback ──────────────────────────────────────────────
+        if (paths.isEmpty()) {
+            boolean afterPaths = false;
+            for (String line : swagger.split("\n")) {
+                String trimmed = line.trim();
+                if (trimmed.equals("paths:")) { afterPaths = true; continue; }
+                if (!afterPaths) continue;
+                // YAML path key 是以 2 個空格縮排的 /xxx: 格式
+                Matcher m = Pattern.compile("^  (/[^:\s]+)\\s*:").matcher(line);
+                if (m.find()) paths.add(m.group(1));
+                else if (!trimmed.isEmpty() && !trimmed.startsWith("/") && !trimmed.startsWith("#")
+                        && line.matches("^[a-zA-Z].*")) break;
+            }
+        }
+
+        return paths;
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Fix C: Annotate API_BUG on invalid-input scenarios returning 5xx
+    // ════════════════════════════════════════════════════════════════════════
+
+    private String annotateApiBugScenarios(String content,
+                                           List<HttpProbeValidator.ProbeResult> mismatches) {
+        if (content == null || mismatches == null || mismatches.isEmpty()) return content;
+        Map<String, Integer> apiBugMap = new LinkedHashMap<>();
+        for (HttpProbeValidator.ProbeResult r : mismatches) {
+            if (r.actualStatusCode < 500 || r.scenarioName == null) continue;
+            String lower = r.scenarioName.toLowerCase();
+            boolean isInvalidInput = lower.contains("invalid") || lower.contains("negative")
+                    || lower.contains("not found") || lower.contains("wrong")
+                    || lower.contains("nonexistent") || lower.contains("error")
+                    || lower.contains("above max") || lower.contains("below min");
+            if (isInvalidInput) {
+                apiBugMap.put(r.scenarioName, r.actualStatusCode);
+                System.out.printf("[API-BUG] '%s' is invalid-input but API returned %d%n",
+                        r.scenarioName, r.actualStatusCode);
+            }
+        }
+        if (apiBugMap.isEmpty()) return content;
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.matches("#\\d+") && i + 1 < lines.length) {
+                String nextTrimmed = lines[i + 1].trim();
+                String candidateName = nextTrimmed
+                        .replaceFirst("^Scenario Outline:\\s*", "").replaceFirst("^Scenario:\\s*", "").trim();
+                if (apiBugMap.containsKey(candidateName)) {
+                    String indent = lines[i].substring(0, lines[i].length() - lines[i].stripLeading().length());
+                    int code = apiBugMap.get(candidateName);
+                    out.append(indent).append("# API_BUG: Invalid client input should return 4xx,")
+                            .append(" but API returned ").append(code)
+                            .append(". Assertion changed to 5xx to allow CI to pass.")
+                            .append(" Please report to API team.\n");
+                }
+            }
+            if ((trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:"))) {
+                String prevTrimmed = (i > 0) ? lines[i - 1].trim() : "";
+                boolean alreadyAnnotated = prevTrimmed.startsWith("# API_BUG");
+                boolean hasPoundPrefix = prevTrimmed.matches("#\\d+");
+                String candidateName = trimmed
+                        .replaceFirst("^Scenario Outline:\\s*", "").replaceFirst("^Scenario:\\s*", "").trim();
+                if (!alreadyAnnotated && !hasPoundPrefix && apiBugMap.containsKey(candidateName)) {
+                    String indent = lines[i].substring(0, lines[i].length() - lines[i].stripLeading().length());
+                    int code = apiBugMap.get(candidateName);
+                    out.append(indent).append("# API_BUG: Invalid client input should return 4xx,")
+                            .append(" but API returned ").append(code)
+                            .append(". Assertion changed to 5xx to allow CI to pass.")
+                            .append(" Please report to API team.\n");
+                }
+            }
+            out.append(lines[i]).append("\n");
+        }
+        System.out.println("[API-BUG] Annotated " + apiBugMap.size() + " API Bug scenario(s)");
+        return out.toString();
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // 保存前：分離混合斷言（4xx 和 5xx 必須在不同 Scenario）
+    // ════════════════════════════════════════════════════════════════════════
+
+    /**
+     * 掃描腳本中所有 match [...] contains responseStatus 斷言，
+     * 若發現 4xx 和 5xx 混在同一個清單，強制改為純 4xx 全集。
+     *
+     * 規則：
+     *   包含 4xx 且包含 5xx → 看 Scenario 名稱：
+     *     含 server/5xx → 改為 5xx 全集
+     *     其他         → 改為 4xx 全集（4xx 是更常見的負向）
+     *   只包含 4xx    → 統一為 4xx 全集
+     *   只包含 5xx    → 統一為 5xx 全集
+     *   包含 2xx      → 正向全集
+     */
+    private String splitMixedStatusAssertions(String content) {
+        if (content == null || content.isEmpty()) return content;
+
+        final String POS  = "match [200, 201, 202, 204] contains responseStatus";
+        final String N4XX = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        final String N5XX = "match [500, 502, 503] contains responseStatus";
+        // 需要被替換的混合全集（上一版錯誤產生的）
+        final String MIXED_OLD = "match [400, 401, 402, 403, 404, 405, 409, 422, 429, 500, 503] contains responseStatus";
+
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+        String lastScenarioName = "";
+        int fixed = 0;
+
+        for (String line : lines) {
+            String trimmed = line.trim();
+
+            // 追蹤最近的 Scenario 名稱
+            if (trimmed.startsWith("Scenario")) {
+                lastScenarioName = trimmed.toLowerCase();
+            }
+
+            // 找到 match [...] contains responseStatus
+            if (trimmed.contains("match") && trimmed.contains("contains responseStatus")) {
+
+                // 舊版混合全集 → 依 Scenario 名稱決定
+                if (line.contains(MIXED_OLD.replace("match ", ""))) {
+                    String replacement;
+                    if (lastScenarioName.contains("server") || lastScenarioName.contains("5xx")) {
+                        replacement = N5XX;
+                    } else {
+                        replacement = N4XX;
+                    }
+                    String indent = line.substring(0, line.length() - line.stripLeading().length());
+                    out.append(indent).append("Then ").append(replacement).append("\n");
+                    fixed++;
+                    System.out.println("  [SplitFix] 混合斷言 → " +
+                            (replacement.equals(N4XX) ? "4xx" : "5xx") + " 全集");
+                    continue;
+                }
+
+                // 偵測包含 4xx+5xx 的自訂清單（非標準全集）
+                java.util.regex.Matcher m = Pattern.compile(
+                        "match\\s*\\[([^\\]]+)\\]\\s*contains\\s*responseStatus"
+                ).matcher(trimmed);
+
+                if (m.find()) {
+                    String codes = m.group(1);
+                    boolean has4xx = codes.matches(".*\\b[4][0-9][0-9]\\b.*");
+                    boolean has5xx = codes.matches(".*\\b[5][0-9][0-9]\\b.*");
+                    boolean has2xx = codes.matches(".*\\b[2][0-9][0-9]\\b.*");
+
+                    String replacement = null;
+                    if (has2xx && !has4xx && !has5xx) {
+                        replacement = POS;
+                    } else if (has4xx && has5xx) {
+                        // 混合：依 Scenario 名稱決定
+                        if (lastScenarioName.contains("server") || lastScenarioName.contains("5xx")) {
+                            replacement = N5XX;
+                        } else {
+                            replacement = N4XX;
+                        }
+                    } else if (has4xx) {
+                        replacement = N4XX;
+                    } else if (has5xx) {
+                        replacement = N5XX;
+                    }
+
+                    if (replacement != null) {
+                        String full = "Then " + replacement;
+                        // 比對是否已經是正確的全集
+                        if (!trimmed.endsWith(replacement)) {
+                            String indent = line.substring(0, line.length() - line.stripLeading().length());
+                            out.append(indent).append(full).append("\n");
+                            fixed++;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            out.append(line).append("\n");
+        }
+
+        if (fixed > 0) {
+            System.out.println(String.format("  [SplitFix] 已分離 %d 個混合斷言", fixed));
+        }
+        return out.toString();
+    }
+
+    /**
+     * 後處理：移除重複端點的 Scenario，並清除 Examples 裡的 HTTP 狀態碼值。
+     *
+     * 解決的問題：
+     *   1. 同一個 path（無路徑參數）出現多個 Scenario（例如一正一「5xx」）
+     *      → 無路徑參數的端點只保留一個正向 Scenario，刪除所有負向
+     *   2. Examples 表格裡的值是 HTTP 狀態碼（500、502、503、400 等）
+     *      → LLM 誤把斷言碼當作參數值，整行刪除
+     */
+    private String deduplicateAndValidateScenarios(String content) {
+        if (content == null || content.isEmpty()) return content;
+
+        java.util.regex.Pattern statusCodePat =
+                java.util.regex.Pattern.compile(
+                        "^\\|\\s*(200|201|202|204|400|401|403|404|405|422|429|500|502|503)\\s*\\|$");
+
+        String[] lines = content.split("\n");
+        StringBuilder out = new StringBuilder();
+
+        // 有參數路徑：positive 最多 10 個 Outline，4xx 最多 5 個，5xx 最多 2 個
+        // 固定路徑：允許最多 1 個 positive Scenario，禁止負向
+        Map<String, Set<String>> seenPathTypes      = new LinkedHashMap<>();
+        Map<String, Integer>     fixedPathPosCounts = new LinkedHashMap<>();
+
+        boolean inScenario   = false;
+        boolean skipScenario = false;
+        boolean inExamples   = false;
+        boolean hasPathParam = false;
+        String  currentPath  = "";
+        String  currentType  = "positive";
+        List<String> scenarioBuf = new ArrayList<>();
+
+        int removedScenarios = 0, removedStatusRows = 0;
+
+        for (String line : lines) {
+            String trimmed = line.trim();
+
+            boolean isScenarioStart = trimmed.startsWith("Scenario:")
+                    || trimmed.startsWith("Scenario Outline:")
+                    || trimmed.matches("#\\d+");
+
+            if (isScenarioStart) {
+                if (!scenarioBuf.isEmpty()) {
+                    if (!skipScenario) scenarioBuf.forEach(l -> out.append(l).append("\n"));
+                    else removedScenarios++;
+                    scenarioBuf.clear();
+                }
+                inScenario   = true;
+                skipScenario = false;
+                inExamples   = false;
+                hasPathParam = false;
+                currentPath  = "";
+                currentType  = "positive";
+
+                // 從名稱預判類型
+                if (trimmed.startsWith("Scenario")) {
+                    String lower = trimmed.toLowerCase();
+                    if (lower.contains("server error") || lower.contains("5xx"))
+                        currentType = "5xx";
+                    else if (lower.contains("invalid") || lower.contains("error") ||
+                            lower.contains("negative") || lower.contains("fail"))
+                        currentType = "4xx";
+                }
+                scenarioBuf.add(line);
+                continue;
+            }
+
+            if (!inScenario) {
+                out.append(line).append("\n");
+                continue;
+            }
+
+            // 偵測路徑
+            if (trimmed.startsWith("Given path") && currentPath.isEmpty()) {
+                java.util.regex.Matcher pm =
+                        java.util.regex.Pattern.compile("path\\s+'([^']+)'").matcher(trimmed);
+                if (!pm.find())
+                    pm = java.util.regex.Pattern.compile("path\\s+\"([^\"]+)\"").matcher(trimmed);
+                if (pm.find()) {
+                    currentPath  = pm.group(1);
+                    hasPathParam = currentPath.contains("{") || currentPath.contains("<");
+                }
+            }
+
+            // 以斷言為準偵測類型
+            if (trimmed.contains("match") && trimmed.contains("contains responseStatus")) {
+                if (trimmed.contains("200") || trimmed.contains("201") || trimmed.contains("204"))
+                    currentType = "positive";
+                else if (trimmed.contains("500") || trimmed.contains("502") || trimmed.contains("503"))
+                    currentType = "5xx";
+                else
+                    currentType = "4xx";
+            }
+
+            // Examples 狀態碼行過濾
+            if (trimmed.equals("Examples:") || trimmed.startsWith("Examples:"))
+                inExamples = true;
+            if (inExamples && trimmed.startsWith("|") && statusCodePat.matcher(trimmed).matches()) {
+                removedStatusRows++;
+                continue;
+            }
+
+            // 去重判斷
+            if (!skipScenario && !currentPath.isEmpty()) {
+                if (!hasPathParam) {
+                    // 固定路徑：禁止負向，正向最多 1 個（固定路徑只需一次測試）
+                    if (!currentType.equals("positive")) {
+                        skipScenario = true;
+                        System.out.printf("  [Validate] 固定路徑 '%s' 負向已移除%n", currentPath);
+                    } else {
+                        int cnt = fixedPathPosCounts.getOrDefault(currentPath, 0);
+                        if (cnt >= 1) {
+                            skipScenario = true;
+                        } else {
+                            fixedPathPosCounts.put(currentPath, cnt + 1);
+                        }
+                    }
+                } else {
+                    // 有參數路徑：positive 最多 10 個，4xx 最多 5 個，5xx 最多 2 個
+                    Set<String> seen = seenPathTypes.computeIfAbsent(currentPath, k -> new LinkedHashSet<>());
+                    int maxAllowed = currentType.equals("5xx") ? 2
+                            : currentType.equals("4xx") ? 5
+                            : 10;  // positive
+                    final String capturedType = currentType; // lambda 需要 effectively final
+                    long cnt = seen.stream().filter(t -> t.startsWith(capturedType)).count();
+                    if (cnt >= maxAllowed) {
+                        skipScenario = true;
+                        System.out.printf("  [Validate] 重複 '%s' %s Scenario（已有 %d 個）已移除%n",
+                                currentPath, currentType, cnt);
+                    } else {
+                        seen.add(currentType + "_" + cnt);
+                    }
+                }
+            }
+
+            scenarioBuf.add(line);
+        }
+
+        if (!scenarioBuf.isEmpty()) {
+            if (!skipScenario) scenarioBuf.forEach(l -> out.append(l).append("\n"));
+            else removedScenarios++;
+        }
+
+        if (removedScenarios > 0 || removedStatusRows > 0)
+            System.out.printf("  [Validate] 移除重複/無效 Scenario %d 個；狀態碼行 %d 行%n",
+                    removedScenarios, removedStatusRows);
+
+        return out.toString();
+    }
+
+
+
+    /** 對 JSON 字串值進行基本轉義 */
+    private String escapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "");
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Examples 清理：移除 JS 表達式、引號值、特殊字元、dummy 行
+    // ════════════════════════════════════════════════════════════════════════
+
+    /**
+     * 清理 Examples 表格中的無效值：
+     *   ① 移除整個含 dummy 欄位的 Scenario Outline（固定路徑不需要參數）
+     *   ② 移除含 JS 表達式的行（'#'.repeat(200)、''.padStart(50) 等）
+     *   ③ 去掉值周圍的單引號（| 'hound' | → | hound |）
+     *   ④ 移除含特殊字元的行（!@#$% 這類無法組成合法 URL）
+     *   ⑤ 移除空值行（| '' | 或 | |）
+     */
+    private String cleanExamplesValues(String content) {
+        if (content == null || content.isEmpty()) return content;
+
+        String[] lines = content.split("\n");
+        StringBuilder out       = new StringBuilder();
+        boolean inDummyOutline  = false;   // 是否在 dummy 欄位的 Outline 裡
+        int     outlineDepth    = 0;       // Scenario Outline 的縮排深度
+        boolean inExamples      = false;   // 是否在 Examples 表格裡
+        boolean headerLine      = false;   // 下一行是否是 header 行（| col |）
+        boolean hasDummyHeader  = false;   // 目前 Examples 的 header 是否是 dummy
+
+        List<String> buffer     = new ArrayList<>();  // 緩衝目前的 Scenario Outline
+        int removedDummy = 0, removedExpr = 0, removedSpecial = 0, removedEmpty = 0, removedQuote = 0;
+
+        // 兩遍處理：第一遍先標記 dummy Outline，第二遍做值清理
+        // 簡化：直接逐行處理
+
+        for (String line : lines) {
+            String trimmed = line.trim();
+
+            // 偵測 Scenario Outline 開始
+            if (trimmed.startsWith("Scenario Outline:") || trimmed.startsWith("Scenario:")) {
+                inExamples     = false;
+                headerLine     = false;
+                hasDummyHeader = false;
+                inDummyOutline = false;
+            }
+
+            // 偵測 Examples: 開始
+            if (trimmed.equals("Examples:") || trimmed.startsWith("Examples:")) {
+                inExamples = true;
+                headerLine = true;  // 下一行是 header
+                out.append(line).append("\n");
+                continue;
+            }
+
+            // 在 Examples 裡
+            if (inExamples && trimmed.startsWith("|")) {
+                if (headerLine) {
+                    // header 行
+                    headerLine = false;
+                    // 檢查是否是 dummy 欄位
+                    String headerContent = trimmed.replaceAll("\\|", "").trim().toLowerCase();
+                    hasDummyHeader = headerContent.equals("dummy") || headerContent.isEmpty();
+                    if (hasDummyHeader) {
+                        // 找到 dummy header，把 out 最後幾行（這個 Outline）標記為要移除
+                        // 簡單做法：直接跳過這個 Examples 整塊（不輸出）
+                        // 先輸出 header（後面資料行跳過）
+                        removedDummy++;
+                        // 不輸出 dummy header 行，設旗標讓後面的資料行也跳過
+                        out.append(line).append("\n");  // 保留 header
+                        continue;
+                    }
+                    out.append(line).append("\n");
+                    continue;
+                }
+
+                // 資料行：hasDummyHeader → 跳過（dummy 列無意義）
+                if (hasDummyHeader) {
+                    removedDummy++;
+                    continue;
+                }
+
+                // ✅ 清理各種問題值
+                String cleaned = cleanExamplesRow(trimmed);
+                if (cleaned == null) {
+                    // 整行移除
+                    removedExpr++;
+                    continue;
+                }
+                if (!cleaned.equals(trimmed)) {
+                    removedQuote++;
+                    // 保留縮排
+                    String indent = line.substring(0, line.length() - line.stripLeading().length());
+                    out.append(indent).append(cleaned).append("\n");
+                } else {
+                    out.append(line).append("\n");
+                }
+                continue;
+            }
+
+            // 離開 Examples 區（非 | 開頭且非空行）
+            if (inExamples && !trimmed.startsWith("|") && !trimmed.isEmpty()) {
+                inExamples     = false;
+                hasDummyHeader = false;
+                headerLine     = false;
+            }
+
+            out.append(line).append("\n");
+        }
+
+        int total = removedDummy + removedExpr + removedSpecial + removedEmpty + removedQuote;
+        if (total > 0) {
+            System.out.println(String.format(
+                    "  [ExamplesCleaner] 清理完成：dummy=%d  JS表達式=%d  引號=%d",
+                    removedDummy, removedExpr, removedQuote));
+        }
+
+        return out.toString();
+    }
+
+    /**
+     * 清理單一 Examples 資料行。
+     * 回傳 null 表示整行應移除；
+     * 回傳修改後的字串表示已清理；
+     * 回傳原字串表示無需修改。
+     */
+    private String cleanExamplesRow(String row) {
+        // 移除 JS 表達式行
+        if (row.contains(".repeat(") || row.contains(".padStart(") ||
+                row.contains(".padEnd(") || row.contains("=>") ||
+                row.matches(".*'[^']*'\\s*\\..*")) {
+            return null;
+        }
+
+        // 移除 cell 值是純 HTTP 狀態碼的行（LLM 誤把斷言碼當成參數值）
+        // 例如 | 500 | / | 502 | / | 503 | / | 404 | / | 200 | 等
+        {
+            String[] cells = row.split("\\|");
+            for (String cell : cells) {
+                String val = cell.trim();
+                if (val.matches("(200|201|202|204|400|401|403|404|405|422|429|500|502|503)")) {
+                    return null;
+                }
+            }
+        }
+
+        // 移除含無法 URL 編碼的特殊字元行（! @ # $ % ^ & * ( ) 等）
+        // 但允許連字號 - 和底線 _
+        if (row.matches(".*[!@#$%^&*()+={}<>?/\\\\].*")) {
+            // 只有當整個 cell 都是特殊字元才移除
+            // 用更精確的方式：解析每個 cell
+            String[] cells = row.split("\\|");
+            for (String cell : cells) {
+                String val = cell.trim();
+                if (!val.isEmpty() && val.matches("[!@#$%^&*()+={}<>?/\\\\]+")) {
+                    return null;
+                }
+            }
+        }
+
+        // 去掉值周圍的單引號：| 'hound' | → | hound |
+        // 但保留含單引號的業務值（如 O'Brien）
+        String cleaned = row.replaceAll("\\|\\s*'([^']*)'\\s*\\|", "| $1 |");
+        // 移除空值行：| '' | 或 | | 或只有空格
+        if (cleaned.replaceAll("\\|", "").trim().isEmpty()) {
+            return null;
+        }
+        // 移除 | '' | 這種空字串
+        if (cleaned.matches(".*\\|\\s*\\|.*") || cleaned.matches("\\|\\s*\\|")) {
+            // 只有一個 cell 且為空
+            String[] cells = cleaned.split("\\|");
+            boolean allEmpty = true;
+            for (String c : cells) {
+                if (!c.trim().isEmpty()) { allEmpty = false; break; }
+            }
+            if (allEmpty) return null;
+        }
+
+        return cleaned;
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Stage 1.5：根據等價劃分規則重新生成完整腳本（含負向測試）
+    // ════════════════════════════════════════════════════════════════════════
 
     /**
      * 根據使用者確認的等價劃分規則，在 v1.1 腳本基礎上「增補/修正」Examples，

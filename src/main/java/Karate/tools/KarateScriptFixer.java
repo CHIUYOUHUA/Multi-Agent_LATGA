@@ -112,38 +112,6 @@ public class KarateScriptFixer {
     // ════════════════════════════════════════════════════════════════════════
 
     public FixResult fixKarateScript(String content) {
-        return fixKarateScript(content, true);
-    }
-
-    /**
-     * ✅ 新增：加一個開關，讓呼叫端決定要不要套用「名稱語義翻轉」規則
-     * （fixPartialStatusMatch 裡的 Step 3 / fixBlockAssertionByName）。
-     *
-     * 背景：Step 3 純粹看 Scenario 名稱裡有沒有 "invalid"/"error"/"fail" 這類字眼，
-     * 完全不管真實 HTTP 回應是什麼，在 Phase 1（還沒有真實探測結果時）是合理的
-     * 保險機制。但在 Stage 2，LLM 剛根據真實 HttpProbe 證據把某個 Scenario 的
-     * 斷言改成符合實際回應（例如某個 API 對畸形輸入其實回 200，不是預期的 4xx），
-     * 如果緊接著又跑這個名稱翻轉規則，會把剛修好的、有真實證據支持的斷言
-     * 強制翻回去，導致同一個問題無限循環、Remaining 收斂不了。
-     *
-     * @param applyNameBasedAssertionFlip false = 跳過 Step 3，保留呼叫端（例如
-     *                                    根據真實探測結果）已經決定好的斷言方向
-     */
-    public FixResult fixKarateScript(String content, boolean applyNameBasedAssertionFlip) {
-        applyNameBasedAssertionFlipLocal.set(applyNameBasedAssertionFlip);
-        try {
-            return fixKarateScriptInternal(content);
-        } finally {
-            applyNameBasedAssertionFlipLocal.set(true); // 還原預設值，避免影響其他呼叫
-        }
-    }
-
-    // ✅ 新增：跟既有的 fixLogLocal 一樣用 ThreadLocal，避免這個共用 bean
-    //    在多執行緒下互相干擾彼此的設定
-    private final ThreadLocal<Boolean> applyNameBasedAssertionFlipLocal =
-            ThreadLocal.withInitial(() -> true);
-
-    private FixResult fixKarateScriptInternal(String content) {
         // ✅ Bug8：每次呼叫都清空當前 thread 的 fixLog
         fixLogLocal.get().clear();
         try {
@@ -543,7 +511,7 @@ public class KarateScriptFixer {
      *
      * 全集定義：
      *   正向：match [200, 201, 202, 204] contains responseStatus
-     *   負向：match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus
+     *   負向：match [400, 401, 402, 403, 404, 405, 422, 429, 500, 503] contains responseStatus
      *
      * 修正規則：
      *   Then status 200/201/202/204          → 正向全集
@@ -553,19 +521,8 @@ public class KarateScriptFixer {
      *   已是完整全集                           → 不動
      */
     private String fixPartialStatusMatch(String content) {
-        // ✅ 修正：上一版只擋了 Step 3（名稱語義翻轉），但 Step 1、Step 2 一樣會
-        //    無條件把「不是純 2xx」的斷言預設當成負向全集，同樣會蓋掉 Stage 2
-        //    根據真實 HTTP 探測證據寫好的斷言（例如某個 Scenario Outline 裡
-        //    不同 Examples 列真實回應有 200 也有其他狀態碼，LLM 寫出混合清單
-        //    去對應，Step 2 卻會把它強制收斂成純負向全集）。
-        //    這裡改成整個函式（Step 1~3）在 Stage 2 模式下直接跳過，完整信任
-        //    呼叫端已經根據真實證據決定好的斷言，不做任何啟發式改寫。
-        if (!applyNameBasedAssertionFlipLocal.get()) {
-            return content;
-        }
-
         final String POSITIVE_FULL = "Then match [200, 201, 202, 204] contains responseStatus";
-        final String NEGATIVE_FULL = "Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        final String NEGATIVE_FULL = "Then match [400, 401, 402, 403, 404, 405, 422, 429, 500, 503] contains responseStatus";
 
         // Step 1: 把 Then status N 轉換為全集
         java.util.regex.Pattern statusPat = java.util.regex.Pattern.compile(
@@ -601,7 +558,7 @@ public class KarateScriptFixer {
 
             // 已是正向全集或負向全集 → 不動（由 Step 3 根據名稱語義決定是否翻轉）
             if (codeList.equals("[200, 201, 202, 204]") ||
-                    codeList.equals("[400, 401, 403, 404, 405, 409, 422, 429]")) {
+                    codeList.equals("[400, 401, 402, 403, 404, 405, 422, 429, 500, 503]")) {
                 m.appendReplacement(sb2, java.util.regex.Matcher.quoteReplacement(m.group(0)));
                 continue;
             }
@@ -1780,7 +1737,7 @@ public class KarateScriptFixer {
         if (code >= 200 && code < 300)
             return "Then match [200, 201, 202, 204] contains responseStatus";
         if (code >= 400 && code < 500)
-            return "Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+            return "Then match [400, 401, 402, 403, 404, 405, 422, 429] contains responseStatus";
         if (code >= 500)
             return "Then match [500, 503] contains responseStatus";
         return null;
