@@ -606,6 +606,52 @@
                 padding: 1rem;
             }
         }
+
+        /* ── Chatbot message bubbles ── */
+        .chat-msg-bot {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .chat-msg-bot .bubble {
+            background: #fff;
+            border: 1px solid #e2e8f0;
+            border-radius: 4px 16px 16px 16px;
+            padding: 10px 14px;
+            max-width: 85%;
+            font-size: 0.9rem;
+            color: #2d3748;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+        }
+        .chat-msg-user {
+            display: flex;
+            justify-content: flex-end;
+        }
+        .chat-msg-user .bubble {
+            background: linear-gradient(135deg, #667eea, #764ba2);
+            color: #fff;
+            border-radius: 16px 4px 16px 16px;
+            padding: 10px 14px;
+            max-width: 80%;
+            font-size: 0.9rem;
+        }
+        .chat-msg-system {
+            text-align: center;
+            color: #a0aec0;
+            font-size: 0.8rem;
+            font-style: italic;
+        }
+        .chat-avatar {
+            width: 30px;
+            height: 30px;
+            background: linear-gradient(135deg, #667eea, #764ba2);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        #chatAnswerInput:focus { border-color: #667eea !important; }
     </style>
 </head>
 <body class="bg-light">
@@ -660,6 +706,25 @@
                         </div>
                     </div>
                     <input type="hidden" id="selectedMode" name="mode" value="structural" required>
+
+                    <!-- AI Chatbot Assistant Toggle -->
+                    <div class="mt-3 p-3 rounded-3" style="background: linear-gradient(135deg, #667eea11, #764ba211); border: 1px solid #667eea33;">
+                        <div class="d-flex align-items-center justify-content-between">
+                            <div class="d-flex align-items-center">
+                                <div class="me-3" style="width:42px;height:42px;background:linear-gradient(135deg,#667eea,#764ba2);border-radius:50%;display:flex;align-items:center;justify-content:center;">
+                                    <i class="fas fa-comments text-white"></i>
+                                </div>
+                                <div>
+                                    <strong style="color:#4a3f7a;">AI Test Design Assistant</strong>
+                                    <div class="text-muted" style="font-size:0.85rem;">AI will ask questions to refine equivalence partitioning and custom rules before Stage 2</div>
+                                </div>
+                            </div>
+                            <div class="form-check form-switch ms-3">
+                                <input class="form-check-input" type="checkbox" id="aiAssistToggle" style="width:3rem;height:1.5rem;cursor:pointer;">
+                                <label class="form-check-label ms-2 fw-bold" for="aiAssistToggle" id="aiAssistLabel" style="color:#667eea;">OFF</label>
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- Claude AI assistant section (only shown in Behavioral mode) -->
@@ -849,6 +914,282 @@
         </div>
     </div>
 
+    <!-- ═══════════════════════════════════════════════════════════════════════
+         AI Test Design Chatbot Panel  v3.0
+         • 每個問題顯示 LLM 生成的 checkbox 選項（含 EP 類別標色）
+         • 支援多選 checkbox + 補充文字輸入，一起送出
+         • 第二階段顯示 Scenario 勾選清單（哪些要 AI 修復）
+    ══════════════════════════════════════════════════════════════════════════ -->
+    <style>
+        /* EP 類型標籤顏色 */
+        .ep-badge-POSITIVE     { background:#d1fae5; color:#065f46; border:1px solid #6ee7b7; }
+        .ep-badge-NEGATIVE_4XX { background:#fef3c7; color:#92400e; border:1px solid #fcd34d; }
+        .ep-badge-NEGATIVE_5XX { background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; }
+
+        /* Checkbox 選項卡片 */
+        .ep-option-card {
+            display:flex; align-items:center; gap:10px;
+            padding:10px 14px; border-radius:10px;
+            border:2px solid #e2e8f0; cursor:pointer;
+            transition:all 0.2s; margin-bottom:8px;
+            background:#fff;
+        }
+        .ep-option-card:hover { border-color:#667eea; background:#f0f2ff; }
+        .ep-option-card.selected-POSITIVE     { border-color:#10b981; background:#ecfdf5; }
+        .ep-option-card.selected-NEGATIVE_4XX { border-color:#f59e0b; background:#fffbeb; }
+        .ep-option-card.selected-NEGATIVE_5XX { border-color:#ef4444; background:#fef2f2; }
+
+        .ep-option-card input[type=checkbox] { width:18px; height:18px; cursor:pointer; accent-color:#667eea; }
+
+        /* Scenario 勾選清單卡片 */
+        .scenario-check-card {
+            display:flex; align-items:flex-start; gap:10px;
+            padding:10px 14px; border-radius:10px;
+            border:2px solid #e2e8f0; margin-bottom:8px;
+            background:#fff; cursor:pointer; transition:all 0.2s;
+        }
+        .scenario-check-card:hover { border-color:#667eea; }
+        .scenario-check-card.checked { border-color:#ef4444; background:#fef2f2; }
+        .scenario-check-card input[type=checkbox] { width:18px; height:18px; cursor:pointer; accent-color:#ef4444; flex-shrink:0; margin-top:2px; }
+        .scenario-pass  { border-color:#10b981; background:#ecfdf5; }
+        .scenario-fail  { border-color:#ef4444; background:#fef2f2; }
+
+        /* ── Swagger Repair (EditorGPT) overlay ── */
+        #swaggerRepairOverlay .repair-panel {
+            position:absolute; top:50%; left:50%;
+            transform:translate(-50%,-50%);
+            width:min(680px,95vw); max-height:90vh;
+            display:flex; flex-direction:column;
+            background:#fff; border-radius:20px;
+            box-shadow:0 20px 60px rgba(139,92,246,0.3),0 8px 24px rgba(0,0,0,0.15);
+            overflow:hidden;
+        }
+        .repair-header { background:linear-gradient(135deg,#8B5CF6,#7C3AED); padding:18px 24px; color:#fff; flex-shrink:0; }
+        .repair-body   { flex:1; overflow-y:auto; padding:0; display:flex; flex-direction:column; }
+        .repair-log    { flex:1; overflow-y:auto; padding:16px 20px; background:#f8f7ff; display:flex; flex-direction:column; gap:10px; min-height:160px; }
+        .repair-log-item { padding:10px 14px; border-radius:10px; font-size:0.85rem; line-height:1.5; }
+        .repair-log-item.deciding  { background:#ede9fe; color:#5b21b6; border-left:3px solid #8B5CF6; }
+        .repair-log-item.patching  { background:#fef9c3; color:#92400e; border-left:3px solid #f59e0b; }
+        .repair-log-item.done-item { background:#d1fae5; color:#065f46; border-left:3px solid #10b981; }
+        .repair-log-item.skipped   { background:#f3f4f6; color:#6b7280; border-left:3px solid #d1d5db; }
+        .repair-question-area { padding:16px 20px; border-top:1px solid #ede9fe; background:#fff; flex-shrink:0; }
+        .repair-question-text { font-size:0.88rem; font-weight:600; color:#4c1d95; margin-bottom:6px; }
+        .repair-location-tag  { font-size:0.75rem; color:#7c3aed; background:#ede9fe; border-radius:6px; padding:2px 8px; display:inline-block; margin-bottom:10px; }
+        .repair-suggested     { font-size:0.8rem; color:#6b7280; background:#f3f4f6; border-radius:8px; padding:8px 12px; margin-bottom:10px; }
+        .repair-input { width:100%; border:2px solid #ddd6fe; border-radius:10px; padding:10px 14px; font-size:0.87rem; resize:vertical; font-family:inherit; transition:border-color 0.2s; }
+        .repair-input:focus { outline:none; border-color:#8B5CF6; }
+        .repair-opt-btn { padding:6px 14px; border-radius:8px; border:2px solid #ddd6fe; background:#f5f3ff; color:#6d28d9; font-size:0.82rem; cursor:pointer; transition:all 0.15s; }
+        .repair-opt-btn:hover, .repair-opt-btn.selected { background:#8B5CF6; color:#fff; border-color:#8B5CF6; }
+        .repair-footer { padding:14px 20px; border-top:1px solid #ede9fe; background:#fff; display:flex; gap:10px; flex-shrink:0; }
+    </style>
+
+    <!-- ══════════════════════════════════════════════════════════════════
+         Swagger Repair Overlay（EditorGPT 互動問答）
+    ══════════════════════════════════════════════════════════════════ -->
+    <div id="swaggerRepairOverlay" style="display:none;position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,0.55);backdrop-filter:blur(4px);">
+        <div class="repair-panel">
+
+            <!-- Header -->
+            <div class="repair-header">
+                <div class="d-flex align-items-center justify-content-between">
+                    <div class="d-flex align-items-center">
+                        <div style="width:40px;height:40px;background:rgba(255,255,255,0.2);border-radius:50%;display:flex;align-items:center;justify-content:center;margin-right:12px;">
+                            <i class="fas fa-magic" style="font-size:1.2rem;"></i>
+                        </div>
+                        <div>
+                            <div style="font-weight:700;font-size:1.1rem;">Swagger Repair Assistant</div>
+                            <div style="font-size:0.78rem;opacity:0.85;" id="repairSubtitle">Analyzing your Swagger...</div>
+                        </div>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <span id="repairProgressBadge" class="badge" style="background:rgba(255,255,255,0.25);font-size:0.8rem;padding:6px 12px;">Q 0</span>
+                        <button onclick="repairSkipAll()" class="btn btn-sm" style="background:rgba(255,255,255,0.15);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:20px;font-size:0.8rem;">
+                            <i class="fas fa-forward me-1"></i>Skip All
+                        </button>
+                    </div>
+                </div>
+                <div style="margin-top:12px;background:rgba(255,255,255,0.2);border-radius:10px;height:5px;">
+                    <div id="repairProgressBar" style="height:100%;border-radius:10px;background:#fff;width:0%;transition:width 0.4s ease;"></div>
+                </div>
+            </div>
+
+            <!-- Body -->
+            <div class="repair-body">
+                <!-- Activity log -->
+                <div class="repair-log" id="repairLog">
+                    <div style="text-align:center;padding:20px;color:#888;">
+                        <span class="spinner-border spinner-border-sm text-primary me-2"></span>
+                        Connecting to AI...
+                    </div>
+                </div>
+
+                <!-- Question area (hidden until a question arrives) -->
+                <div class="repair-question-area" id="repairQuestionArea" style="display:none;">
+                    <div class="repair-question-text" id="repairQuestionText"></div>
+                    <div class="repair-location-tag" id="repairLocationTag"></div>
+                    <!-- Suggested value -->
+                    <div class="repair-suggested" id="repairSuggested" style="display:none;">
+                        <i class="fas fa-lightbulb me-1" style="color:#f59e0b;"></i>
+                        <strong>Suggested:</strong> <span id="repairSuggestedText"></span>
+                    </div>
+                    <!-- Options (radio buttons for enum-style questions) -->
+                    <div id="repairOptions" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;"></div>
+                    <!-- Free-text input -->
+                    <textarea id="repairAnswerInput" class="repair-input" rows="2" placeholder="Type your answer, or accept the suggestion above..."></textarea>
+                </div>
+            </div>
+
+            <!-- Footer -->
+            <div class="repair-footer" id="repairFooter" style="display:none;">
+                <button onclick="repairSubmitAnswer()" style="flex:1;background:linear-gradient(135deg,#8B5CF6,#7C3AED);color:#fff;border:none;border-radius:10px;padding:11px;font-weight:600;cursor:pointer;font-size:0.9rem;">
+                    <i class="fas fa-check me-1"></i>Submit Answer
+                </button>
+                <button onclick="repairSkipQuestion()" id="repairSkipBtn" style="background:#f5f3ff;color:#7c3aed;border:1px solid #ddd6fe;border-radius:10px;padding:11px 16px;cursor:pointer;font-size:0.85rem;">
+                    Skip
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="chatbotOverlay" style="display:none;position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,0.55);backdrop-filter:blur(4px);">
+        <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(700px,95vw);max-height:90vh;display:flex;flex-direction:column;background:#fff;border-radius:20px;box-shadow:0 20px 60px rgba(102,126,234,0.3),0 8px 24px rgba(0,0,0,0.15);overflow:hidden;">
+
+            <!-- Header -->
+            <div style="background:linear-gradient(135deg,#667eea,#764ba2);padding:18px 24px;color:#fff;flex-shrink:0;">
+                <div class="d-flex align-items-center justify-content-between">
+                    <div class="d-flex align-items-center">
+                        <div style="width:40px;height:40px;background:rgba(255,255,255,0.2);border-radius:50%;display:flex;align-items:center;justify-content:center;margin-right:12px;">
+                            <i class="fas fa-robot" style="font-size:1.2rem;"></i>
+                        </div>
+                        <div>
+                            <div style="font-weight:700;font-size:1.1rem;" id="chatbotTitle">AI Test Design Assistant</div>
+                            <div style="font-size:0.78rem;opacity:0.85;" id="chatbotSubtitle">Analyzing your API...</div>
+                        </div>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <span id="chatProgressBadge" class="badge" style="background:rgba(255,255,255,0.25);font-size:0.8rem;padding:6px 12px;">0 / 0</span>
+                        <button onclick="skipEndpointGroup()" class="btn btn-sm" style="background:rgba(255,255,255,0.15);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:20px;font-size:0.8rem;">
+                            <i class="fas fa-step-forward me-1"></i>Skip Endpoint
+                        </button>
+                        <button onclick="skipInteractiveSession()" class="btn btn-sm" style="background:rgba(255,255,255,0.15);color:#fff;border:1px solid rgba(255,255,255,0.3);border-radius:20px;font-size:0.8rem;">
+                            <i class="fas fa-forward me-1"></i>Skip All
+                        </button>
+                    </div>
+                </div>
+                <div style="margin-top:12px;background:rgba(255,255,255,0.2);border-radius:10px;height:5px;">
+                    <div id="chatProgressBar" style="height:100%;border-radius:10px;background:#fff;width:0%;transition:width 0.4s ease;"></div>
+                </div>
+            </div>
+
+            <!-- ── PHASE 1：問答面板 ── -->
+            <div id="chatPhase1" style="display:flex;flex-direction:column;flex:1;overflow:hidden;">
+
+                <!-- 等價劃分規則說明 banner -->
+                <div id="epRulesBanner" style="display:none;padding:10px 20px;background:#f0f2ff;border-bottom:1px solid #d0d8f0;flex-shrink:0;">
+                    <div style="font-size:0.78rem;color:#4a3f7a;font-weight:600;margin-bottom:6px;">
+                        <i class="fas fa-info-circle me-1"></i>等價劃分斷言規則（每個 Scenario 只能選一種）
+                    </div>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <span class="ep-badge-POSITIVE" style="padding:3px 10px;border-radius:12px;font-size:0.72rem;font-weight:600;">2xx 正向</span>
+                        <span class="ep-badge-NEGATIVE_4XX" style="padding:3px 10px;border-radius:12px;font-size:0.72rem;font-weight:600;">4xx 用戶端錯誤（格式錯誤/資源不存在）</span>
+                        <span class="ep-badge-NEGATIVE_5XX" style="padding:3px 10px;border-radius:12px;font-size:0.72rem;font-weight:600;">5xx 伺服器錯誤（服務異常）</span>
+                        <span style="padding:3px 10px;border-radius:12px;font-size:0.72rem;background:#f3f4f6;color:#6b7280;border:1px solid #d1d5db;">❌ 4xx + 5xx 不可混用</span>
+                    </div>
+                </div>
+
+                <!-- Messages area -->
+                <div id="chatMessages" style="flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px;background:#f8f9ff;min-height:200px;">
+                    <div id="chatWelcome" style="text-align:center;padding:30px 20px;color:#888;">
+                        <div style="width:60px;height:60px;background:linear-gradient(135deg,#667eea,#764ba2);border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
+                            <i class="fas fa-robot text-white" style="font-size:1.5rem;"></i>
+                        </div>
+                        <div style="font-size:1rem;font-weight:600;color:#4a3f7a;">Preparing questions...</div>
+                        <div style="font-size:0.85rem;margin-top:8px;">Analyzing Swagger and ODG to design equivalence partitioning</div>
+                        <div class="mt-3"><span class="spinner-border spinner-border-sm text-primary"></span></div>
+                    </div>
+                </div>
+
+                <!-- 當前問題 + 選項區 -->
+                <div id="chatInputArea" style="display:none;border-top:1px solid #e8ecf8;padding:14px 20px;background:#fff;flex-shrink:0;max-height:320px;overflow-y:auto;">
+
+                    <!-- 問題標題 -->
+                    <div id="currentQuestionBox" style="background:linear-gradient(135deg,#f0f2ff,#f5f0ff);border-radius:12px;padding:12px 16px;margin-bottom:12px;">
+                        <div style="display:flex;align-items:flex-start;gap:10px;">
+                            <div style="width:28px;height:28px;background:linear-gradient(135deg,#667eea,#764ba2);border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px;">
+                                <i class="fas fa-robot text-white" style="font-size:0.75rem;"></i>
+                            </div>
+                            <div style="flex:1;">
+                                <div style="font-size:0.72rem;font-weight:700;color:#667eea;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:3px;" id="currentQuestionTopic">TOPIC</div>
+                                <div style="font-size:0.93rem;color:#2d3748;line-height:1.5;" id="currentQuestionText">Question text</div>
+                                <div id="currentQuestionHint" style="font-size:0.78rem;color:#888;margin-top:5px;font-style:italic;display:none;"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ✅ Checkbox 選項區（LLM 生成的 EP 選項） -->
+                    <div id="epOptionsArea" style="display:none;margin-bottom:12px;">
+                        <div style="font-size:0.78rem;font-weight:600;color:#4a3f7a;margin-bottom:8px;">
+                            <i class="fas fa-check-square me-1"></i>請勾選適用的等價類別（可多選）：
+                        </div>
+                        <div id="epOptionsList"></div>
+                    </div>
+
+                    <!-- 補充文字輸入 -->
+                    <div style="margin-bottom:10px;">
+                        <div style="font-size:0.78rem;color:#888;margin-bottom:5px;">補充說明（選填）：</div>
+                        <div style="display:flex;gap:8px;align-items:flex-end;">
+                            <textarea id="chatAnswerInput" rows="2"
+                                      placeholder="可補充說明，或直接點擊 Send（Ctrl+Enter）"
+                                      style="flex:1;border:2px solid #e2e8f0;border-radius:10px;padding:8px 12px;resize:none;font-size:0.88rem;outline:none;transition:border-color 0.2s;"
+                                      onfocus="this.style.borderColor='#667eea'" onblur="this.style.borderColor='#e2e8f0'"></textarea>
+                            <div style="display:flex;flex-direction:column;gap:5px;">
+                                <button onclick="submitChatAnswer()" id="chatSendBtn"
+                                        style="background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;border:none;border-radius:9px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:0.88rem;">
+                                    <i class="fas fa-paper-plane me-1"></i>Send
+                                </button>
+                                <button onclick="skipCurrentQuestion()" id="chatSkipBtn"
+                                        style="background:#f1f3f9;color:#667eea;border:1px solid #d0d8f0;border-radius:9px;padding:5px 14px;cursor:pointer;font-size:0.78rem;">
+                                    Skip
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Completion area -->
+                <div id="chatCompletionArea" style="display:none;border-top:1px solid #e8ecf8;padding:20px;background:#fff;text-align:center;flex-shrink:0;">
+                    <div style="width:56px;height:56px;background:linear-gradient(135deg,#48bb78,#38a169);border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;">
+                        <i class="fas fa-check text-white" style="font-size:1.4rem;"></i>
+                    </div>
+                    <div style="font-weight:700;font-size:1.05rem;color:#2d3748;margin-bottom:6px;">All questions answered!</div>
+                    <div style="font-size:0.85rem;color:#718096;margin-bottom:16px;">Generating customized Karate test scripts based on your equivalence partitioning rules...</div>
+                    <div class="d-flex align-items-center justify-content-center gap-2">
+                        <span class="spinner-border spinner-border-sm text-success"></span>
+                        <span style="font-size:0.85rem;color:#48bb78;" id="completionStatusText">Proceeding to Stage 2 validation...</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ── PHASE 2：自動驗證中（不再需要使用者勾選）── -->
+            <div id="chatPhase2" style="display:none;flex-direction:column;flex:1;overflow:hidden;">
+                <div style="padding:20px;background:#fff;text-align:center;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+                    <div style="width:56px;height:56px;background:linear-gradient(135deg,#48bb78,#38a169);border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
+                        <i class="fas fa-check text-white" style="font-size:1.4rem;"></i>
+                    </div>
+                    <div style="font-weight:700;font-size:1.05rem;color:#2d3748;margin-bottom:8px;">Questions answered!</div>
+                    <div style="font-size:0.85rem;color:#718096;margin-bottom:20px;">
+                        AI is now running HTTP validation and auto-fixing any issues...
+                    </div>
+                    <div id="httpValidationStatus" style="font-size:0.85rem;color:#667eea;background:#f0f2ff;border-radius:10px;padding:10px 20px;">
+                        <span class="spinner-border spinner-border-sm text-primary me-2"></span>
+                        Running HTTP probes...
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
     <!-- Processing overlay -->
     <div class="processing-overlay" id="processingOverlay">
         <div class="processing-card">
@@ -935,6 +1276,11 @@
     let selectedMode = 'structural';
     let selectedFiles = [];
     let processingStartTime = null;
+    let aiAssistEnabled = false;          // AI chatbot toggle state
+    let currentSessionId = null;          // active interactive session
+    let currentQuestions = [];            // question list from backend
+    let currentQuestionIndex = 0;        // which question we're on
+    let chatPollTimer = null;             // setInterval for question polling
 
     // Initialize
     document.addEventListener('DOMContentLoaded', function() {
@@ -942,11 +1288,30 @@
         setupFileUpload();
         setupFormSubmission();
         setupCopyPromptFunction();
-        setupCustomPrompt(); // Setup custom prompt functionality
+        setupCustomPrompt();
+        setupAiAssistToggle();            // NEW: wire up chatbot toggle
         requestNotificationPermission();
-
-        console.log(' LATGA frontend initialized (with Customed Prompt support)');
+        console.log(' LATGA frontend initialized (with AI Chatbot support)');
     });
+
+    // ─── AI Assist Toggle ────────────────────────────────────────────────────
+    function setupAiAssistToggle() {
+        const toggle = document.getElementById('aiAssistToggle');
+        const label  = document.getElementById('aiAssistLabel');
+        if (!toggle) return;
+
+        toggle.addEventListener('change', function() {
+            aiAssistEnabled = this.checked;
+            label.textContent = aiAssistEnabled ? 'ON' : 'OFF';
+            label.style.color = aiAssistEnabled ? '#48bb78' : '#667eea';
+
+            // Update actual mode sent to backend
+            const baseMode = selectedMode.replace('-interactive', '');
+            const newMode  = aiAssistEnabled ? baseMode + '-interactive' : baseMode;
+            document.getElementById('selectedMode').value = newMode;
+            console.log(' AI Assist:', aiAssistEnabled, '→ mode =', newMode);
+        });
+    }
 
     // Setup custom prompt functionality
     function setupCustomPrompt() {
@@ -1129,6 +1494,21 @@
                 return;
             }
 
+            // EditorGPT mode: use WebSocket repair flow instead of normal fetch
+            if (selectedMode === 'editorgpt') {
+                const file = files[0];
+                if (!file.name.toLowerCase().endsWith('.json') && !file.name.toLowerCase().endsWith('.yaml') && !file.name.toLowerCase().endsWith('.yml')) {
+                    showNotification('Error', 'EditorGPT mode requires a Swagger .json or .yaml file', 'error');
+                    return;
+                }
+                const reader = new FileReader();
+                reader.onload = function(evt) {
+                    startSwaggerRepair(evt.target.result, file.name);
+                };
+                reader.readAsText(file);
+                return;
+            }
+
             // Special validation for Karate merge mode
             if (selectedMode === 'karate-merger') {
                 if (files.length < 2) {
@@ -1154,11 +1534,14 @@
                 formData.append('files', files[i]);
                 console.log(`   File ${i + 1}: ${files[i].name} (${files[i].size} bytes)`);
             }
-            formData.append('mode', selectedMode);
+
+            // Determine actual mode (interactive appended if toggle is ON)
+            const baseMode = selectedMode.replace('-interactive', '');
+            const actualMode = aiAssistEnabled ? baseMode + '-interactive' : baseMode;
+            formData.append('mode', actualMode);
 
             // Add custom prompt support
             const customPrompt = document.getElementById('customPrompt').value.trim();
-
             if (customPrompt) {
                 formData.append('customPrompt', customPrompt);
                 console.log(' Including custom prompt:', customPrompt.substring(0, 100) + '...');
@@ -1169,7 +1552,7 @@
             startSimulatedProgress();
 
             const requestStartTime = Date.now();
-            console.log(' Sending request to backend...', new Date().toISOString());
+            console.log(' Sending request to backend... mode =', actualMode, new Date().toISOString());
 
             // Send request
             fetch('/api/latga/run', {
@@ -1178,26 +1561,42 @@
             })
                 .then(response => {
                     const requestTime = Date.now() - requestStartTime;
-                    console.log(` Received response, time taken: ${requestTime}ms`);
-                    console.log('   Status code:', response.status);
+                    console.log(` Response received in ${requestTime}ms, status:`, response.status);
 
-                    const executionId = response.headers.get('X-Execution-ID');
-                    const processingTime = response.headers.get('X-Processing-Time');
-                    const generatedFiles = response.headers.get('X-Generated-Files');
+                    const sessionId        = response.headers.get('X-Session-ID');
+                    const isInteractive    = response.headers.get('X-Interactive-Mode') === 'true';
+                    const executionId      = response.headers.get('X-Execution-ID');
+                    const processingTime   = response.headers.get('X-Processing-Time');
+                    const generatedFiles   = response.headers.get('X-Generated-Files');
 
-                    if (response.ok) {
-                        console.log(' Request successful, starting blob processing...');
-                        return response.blob().then(blob => {
-                            return { blob, executionId, processingTime, generatedFiles };
-                        });
-                    } else {
+                    if (!response.ok) {
                         return response.text().then(text => {
                             throw new Error(`Server error (${response.status}): ${text}`);
                         });
                     }
+
+                    if (isInteractive && sessionId) {
+                        // Interactive mode: hide processing overlay, show chatbot (Phase 1)
+                        console.log(' Interactive mode detected, session:', sessionId);
+                        hideProcessingOverlay();
+                        showChatbotOverlay();
+                        currentSessionId = sessionId;
+                        startQuestionPolling(sessionId);
+                        return null;
+                    } else {
+                        // Normal mode: download file as blob
+                        return response.blob().then(blob => ({
+                            blob, executionId, processingTime, generatedFiles
+                        }));
+                    }
                 })
-                .then(({ blob, executionId, processingTime, generatedFiles }) => {
-                    handleSuccessCallback(blob, { executionId, processingTime, generatedFiles });
+                .then(result => {
+                    if (!result) return; // interactive mode handled above
+                    handleSuccessCallback(result.blob, {
+                        executionId: result.executionId,
+                        processingTime: result.processingTime,
+                        generatedFiles: result.generatedFiles
+                    });
                 })
                 .catch(error => {
                     console.error(' Request failed:', error);
@@ -1228,10 +1627,12 @@
                 break;
             case 'structural':
             case 'behavioral':
+            case 'structural-interactive':
+            case 'behavioral-interactive':
                 if (blob.type === 'text/plain' || blob.type.includes('text/')) {
-                    fileName = `karate_test_${selectedMode}_${timestamp}.feature`;
+                    fileName = `karate_test_${timestamp}.feature`;
                 } else {
-                    fileName = `latga_result_${selectedMode}_${timestamp}.zip`;
+                    fileName = `latga_result_${timestamp}.zip`;
                 }
                 break;
             default:
@@ -1292,6 +1693,12 @@
     function showProcessingOverlay() {
         const overlay = document.getElementById('processingOverlay');
         const message = document.getElementById('processingMessage');
+
+        // ✅ Fix: clear any existing progress interval before starting a new one
+        if (window.progressInterval) {
+            clearInterval(window.progressInterval);
+            window.progressInterval = null;
+        }
 
         hideAllSections();
         overlay.style.display = 'flex';
@@ -1492,6 +1899,11 @@
     function hideProcessingOverlay() {
         const overlay = document.getElementById('processingOverlay');
         if (overlay) overlay.style.display = 'none';
+        // ✅ Fix: clear the simulated progress interval to stop stale DOM updates
+        if (window.progressInterval) {
+            clearInterval(window.progressInterval);
+            window.progressInterval = null;
+        }
     }
 
     function hideAllSections() {
@@ -1714,12 +2126,977 @@
         selectedMode = 'structural';
         selectedFiles = [];
 
+        // Reset AI assist toggle
+        const toggle = document.getElementById('aiAssistToggle');
+        if (toggle) { toggle.checked = false; aiAssistEnabled = false; }
+        const label = document.getElementById('aiAssistLabel');
+        if (label) { label.textContent = 'OFF'; label.style.color = '#667eea'; }
+
         const fileSupportInfo = document.getElementById('fileSupportInfo');
         if (fileSupportInfo) {
             fileSupportInfo.textContent = '(Supported: .JSON, .YAML, .dot)';
         }
 
         console.log(' Form reset (including custom prompt)');
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // CHATBOT FUNCTIONS  v3.0
+    // ═══════════════════════════════════════════════════════════════════════
+
+    let checklistPollTimer  = null;   // setInterval for checklist polling
+    let nextGroupPollTimer  = null;   // ✅ v3.1: tracks pollNextEndpointGroup timer (untracked → cleared on new session)
+
+    function showChatbotOverlay() {
+        // ── 完整重置 chatbot 狀態（避免上一次 API 的問題殘留）────────────
+        // 1. 清除 JS 狀態
+        currentSessionId     = null;
+        currentQuestions     = [];
+        currentQuestionIndex = 0;
+        currentGroupIndex    = 0;
+        currentGroupTotal    = 0;
+        currentGroupKey      = '';
+        if (chatPollTimer)      { clearInterval(chatPollTimer);      chatPollTimer = null; }
+        if (checklistPollTimer) { clearInterval(checklistPollTimer); checklistPollTimer = null; }
+        if (nextGroupPollTimer) { clearInterval(nextGroupPollTimer); nextGroupPollTimer = null; }  // ✅ v3.1: 清除跨 session 殘留的計時器
+        notFoundCount       = 0;
+        const chatMessages = document.getElementById('chatMessages');
+        chatMessages.innerHTML = `
+            <div id="chatWelcome" style="text-align:center;padding:30px 20px;color:#888;">
+                <div style="width:60px;height:60px;background:linear-gradient(135deg,#667eea,#764ba2);
+                            border-radius:50%;display:flex;align-items:center;justify-content:center;
+                            margin:0 auto 16px;">
+                    <i class="fas fa-robot text-white" style="font-size:1.5rem;"></i>
+                </div>
+                <div style="font-size:1rem;font-weight:600;color:#4a3f7a;">Preparing questions...</div>
+                <div style="font-size:0.85rem;margin-top:8px;">
+                    Analyzing Swagger and ODG to design equivalence partitioning
+                </div>
+                <div class="mt-3">
+                    <span class="spinner-border spinner-border-sm text-primary"></span>
+                </div>
+            </div>`;
+
+        // 3. 重置各面板顯示狀態
+        document.getElementById('chatInputArea').style.display      = 'none';
+        document.getElementById('chatCompletionArea').style.display = 'none';
+        document.getElementById('epRulesBanner').style.display      = 'none';
+        document.getElementById('epOptionsList').innerHTML           = '';
+        document.getElementById('chatAnswerInput').value             = '';
+        document.getElementById('chatProgressBar').style.width       = '0%';
+        document.getElementById('chatProgressBadge').textContent     = '0 / 0';
+        document.getElementById('chatbotTitle').textContent          = 'AI Test Design Assistant';
+        document.getElementById('chatbotSubtitle').textContent       = 'Analyzing your API...';
+
+        // 4. 切到 Phase 1，隱藏 Phase 2
+        document.getElementById('chatPhase1').style.display = 'flex';
+        document.getElementById('chatPhase2').style.display = 'none';
+
+        // 5. 顯示 overlay
+        document.getElementById('chatbotOverlay').style.display = 'block';
+    }
+
+    function hideChatbotOverlay() {
+        document.getElementById('chatbotOverlay').style.display = 'none';
+        // JS 狀態全部清零
+        currentSessionId     = null;
+        currentQuestions     = [];
+        currentQuestionIndex = 0;
+        currentGroupIndex    = 0;
+        currentGroupTotal    = 0;
+        currentGroupKey      = '';
+        if (chatPollTimer)      { clearInterval(chatPollTimer);      chatPollTimer = null; }
+        if (checklistPollTimer) { clearInterval(checklistPollTimer); checklistPollTimer = null; }
+        if (nextGroupPollTimer) { clearInterval(nextGroupPollTimer); nextGroupPollTimer = null; }
+    }
+
+    // ─── Question polling（Phase 1）────────────────────────────────────────
+    // ─── v3.0：State ────────────────────────────────────────────────────
+    // currentGroupIndex / currentGroupTotal track per-endpoint progress.
+    // currentQuestions / currentQuestionIndex still used within one group.
+    let notFoundCount       = 0;       // ✅ Fix: retry counter for NOT_FOUND
+
+    // ─── v3.1 Global Q&A: poll /questions/{sessionId} ───────────────────
+    // Backend now uses runGlobalQaSession() → SESSION_STORE → /questions/{id}
+    // (old per-endpoint /ep-questions/ is no longer populated)
+    function startQuestionPolling(sessionId) {
+        startQuestionPolling_phase1(sessionId);
+    }
+
+    // Q&A polling 邏輯
+    function startQuestionPolling_phase1(sessionId) {
+        let attempts = 0;
+        const maxAttempts = 120;   // 120 × 1.5 s = 3 min (backend waits up to 300 s)
+
+        chatPollTimer = setInterval(async () => {
+            attempts++;
+            if (attempts > maxAttempts) {
+                clearInterval(chatPollTimer);
+                chatPollTimer = null;
+                appendSystemMessage('Questions timed out — proceeding with default rules.');
+                hideChatbotOverlay();
+                startResultPolling(sessionId);
+                return;
+            }
+
+            try {
+                const resp = await fetch(`/api/latga/interactive/questions/${sessionId}`);
+                if (!resp.ok) return;
+                const data = await resp.json();
+
+                // Backend returns empty questions array while LLM is still generating
+                if (!data.questions || data.questions.length === 0) return;
+
+                clearInterval(chatPollTimer);
+                chatPollTimer = null;
+
+                if (data.completed) {
+                    // Session already done (edge case)
+                    onAllQuestionsAnswered();
+                    return;
+                }
+
+                // Questions ready — render them
+                renderGlobalQuestions(data.questions, data.totalQuestions || data.questions.length);
+            } catch (e) {
+                console.warn('Question poll error:', e);
+            }
+        }, 1500);
+    }
+
+    // ─── v3.1: Render all global questions (flat list, one at a time) ─────
+    function renderGlobalQuestions(questions, total) {
+        currentQuestions     = questions;
+        currentQuestionIndex = 0;
+        currentGroupTotal    = total;
+        currentGroupIndex    = 0;
+
+        document.getElementById('chatbotSubtitle').textContent =
+            `${total} question${total > 1 ? 's' : ''} — equivalence partitioning`;
+
+        document.getElementById('epRulesBanner').style.display = 'block';
+        document.getElementById('chatWelcome').style.display   = 'none';
+        document.getElementById('chatInputArea').style.display = 'block';
+
+        appendSystemMessage(
+            'Please answer the following questions to define equivalence partitioning rules ' +
+            'for your API. Your answers determine which test scenarios are generated.'
+        );
+
+        updateProgressDisplay();
+        showCurrentQuestion();
+    }
+
+    // ─── v3.1: Render current question with EP checkboxes ────────────────
+    function showCurrentQuestion() {
+        if (currentQuestionIndex >= currentQuestions.length) {
+            // All questions answered — finish
+            onAllQuestionsAnswered();
+            return;
+        }
+
+        const q = currentQuestions[currentQuestionIndex];
+        appendBotMessage(q.text, q.topic);
+
+        document.getElementById('currentQuestionTopic').textContent = q.topic.toUpperCase();
+        document.getElementById('currentQuestionText').textContent  = q.text;
+
+        const hintEl = document.getElementById('currentQuestionHint');
+        if (q.hint) {
+            hintEl.textContent   = q.hint;
+            hintEl.style.display = 'block';
+        } else {
+            hintEl.style.display = 'none';
+        }
+
+        // Render LLM-generated checkbox options
+        const optionsArea = document.getElementById('epOptionsArea');
+        const optionsList = document.getElementById('epOptionsList');
+        optionsList.innerHTML = '';
+
+        if (q.options && q.options.length > 0) {
+            optionsArea.style.display = 'block';
+            q.options.forEach(opt => {
+                const card = document.createElement('label');
+                card.className    = 'ep-option-card';
+                card.dataset.epType = opt.epType;
+
+                const badgeText = opt.epType === 'POSITIVE'
+                    ? '2xx positive'
+                    : opt.epType === 'NEGATIVE_4XX'
+                    ? '4xx client error'
+                    : '5xx server error';
+                const epClass = `ep-badge-${opt.epType}`;
+
+                card.innerHTML = `
+                    <input type="checkbox" value="${escapeHtml(opt.value)}"
+                           data-ep="${opt.epType}" data-label="${escapeHtml(opt.label)}">
+                    <div style="flex:1;">
+                        <div style="font-size:0.88rem;color:#2d3748;font-weight:500;">${escapeHtml(opt.label)}</div>
+                        <div style="font-size:0.72rem;color:#888;margin-top:2px;">${escapeHtml(opt.value)}</div>
+                    </div>
+                    <span class="${epClass}"
+                          style="padding:3px 10px;border-radius:12px;font-size:0.7rem;
+                                 font-weight:600;white-space:nowrap;">${badgeText}</span>`;
+
+                const cb = card.querySelector('input');
+                cb.addEventListener('change', () => {
+                    card.className = cb.checked
+                        ? `ep-option-card selected-${opt.epType}`
+                        : 'ep-option-card';
+                });
+                optionsList.appendChild(card);
+            });
+        } else {
+            optionsArea.style.display = 'none';
+            // ✅ Fix: when backend sends no checkbox options, hint the user to type a free-text answer
+            const hintEl2 = document.getElementById('currentQuestionHint');
+            if (!q.hint) {
+                hintEl2.textContent = '請在下方輸入您的回答（此題無預設選項）';
+                hintEl2.style.display = 'block';
+            }
+        }
+
+        document.getElementById('chatAnswerInput').value = '';
+        document.getElementById('chatAnswerInput').focus();
+        document.getElementById('chatAnswerInput').onkeydown =
+            e => { if (e.ctrlKey && e.key === 'Enter') submitChatAnswer(); };
+
+        updateProgressDisplay();
+        scrollChatToBottom();
+    }
+
+    // ─── v3.1: Submit answer → /answer-ep/{sessionId} ────────────────────
+    async function submitChatAnswer() {
+        if (!currentSessionId || currentQuestionIndex >= currentQuestions.length) return;
+
+        const q          = currentQuestions[currentQuestionIndex];
+        const answerText = document.getElementById('chatAnswerInput').value.trim();
+        const checked    = document.querySelectorAll('#epOptionsList input[type=checkbox]:checked');
+        const selOpts    = Array.from(checked).map(cb => cb.value);
+        const selEpTypes = [...new Set(Array.from(checked).map(cb => cb.dataset.ep))];
+
+        const hasOptions = document.getElementById('epOptionsArea').style.display !== 'none';
+        if (!answerText && selOpts.length === 0) {
+            if (hasOptions) {
+                // Options were shown but nothing selected — prompt user
+                const inp = document.getElementById('chatAnswerInput');
+                inp.style.borderColor = '#fc8181';
+                setTimeout(() => inp.style.borderColor = '#e2e8f0', 1200);
+                appendSystemMessage('Please select at least one option or type an answer.');
+                return;
+            } else {
+                // No options panel — require text
+                const inp = document.getElementById('chatAnswerInput');
+                inp.style.borderColor = '#fc8181';
+                setTimeout(() => inp.style.borderColor = '#e2e8f0', 1200);
+                appendSystemMessage('Please type your answer in the text field.');
+                return;
+            }
+        }
+
+        document.getElementById('chatSendBtn').disabled = true;
+
+        let display = answerText || '';
+        if (selOpts.length > 0) {
+            const labels = Array.from(checked).map(cb => cb.dataset.label);
+            display = (display ? display + '\n' : '') + labels.join(' / ');
+        }
+        appendUserMessage(display);
+
+        try {
+            const resp = await fetch(
+                `/api/latga/interactive/answer-ep/${currentSessionId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    questionId:      q.id,
+                    answer:          answerText,
+                    epTypes:         selEpTypes,
+                    selectedOptions: selOpts
+                })
+            });
+
+            if (resp.ok) {
+                const data = await resp.json();
+                currentQuestionIndex++;
+
+                if (data.completed || currentQuestionIndex >= currentQuestions.length) {
+                    onAllQuestionsAnswered();
+                } else {
+                    updateProgressDisplay();
+                    setTimeout(showCurrentQuestion, 400);
+                }
+            } else {
+                appendSystemMessage('Failed to submit answer. Please try again.');
+            }
+        } catch (e) {
+            appendSystemMessage('Network error: ' + e.message);
+        } finally {
+            document.getElementById('chatSendBtn').disabled = false;
+        }
+    }
+
+    // ─── v3.1: Skip current question (submit empty answer) ───────────────
+    async function skipCurrentQuestion() {
+        if (!currentSessionId || currentQuestionIndex >= currentQuestions.length) return;
+
+        const q = currentQuestions[currentQuestionIndex];
+        appendUserMessage('(skipped)', true);
+
+        try {
+            await fetch(`/api/latga/interactive/answer-ep/${currentSessionId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    questionId: q.id,
+                    answer: '',
+                    epTypes: [],
+                    selectedOptions: []
+                })
+            });
+        } catch(e) { /* ignore */ }
+
+        currentQuestionIndex++;
+        if (currentQuestionIndex >= currentQuestions.length) {
+            onAllQuestionsAnswered();
+        } else {
+            updateProgressDisplay();
+            setTimeout(showCurrentQuestion, 300);
+        }
+    }
+
+    // ─── v3.1: Skip all remaining questions ──────────────────────────────
+    async function skipEndpointGroup() {
+        if (!currentSessionId) return;
+        appendUserMessage('(skipped remaining questions)', true);
+        try {
+            await fetch(`/api/latga/interactive/skip/${currentSessionId}`, { method: 'POST' });
+        } catch(e) { /* ignore */ }
+        onAllQuestionsAnswered();
+    }
+
+    // ─── v3.1: Skip entire interactive session ───────────────────────────
+    async function skipInteractiveSession() {
+        if (!currentSessionId) return;
+        try {
+            await fetch(`/api/latga/interactive/skip/${currentSessionId}`, { method: 'POST' });
+        } catch(e) { /* ignore */ }
+        appendSystemMessage('Skipped all questions — proceeding with default rules.');
+        onAllQuestionsAnswered();
+    }
+
+    // advanceToNextEndpointGroup is no longer needed in global mode.
+    // Kept as no-op to avoid any lingering onclick references.
+    function advanceToNextEndpointGroup() { onAllQuestionsAnswered(); }
+
+    // pollNextEndpointGroup is no longer needed; kept as guard.
+    function pollNextEndpointGroup(sessionId) {
+        if (nextGroupPollTimer) { clearInterval(nextGroupPollTimer); nextGroupPollTimer = null; }
+        if (currentSessionId === sessionId) onAllQuestionsAnswered();
+    }
+
+    // ─── Progress bar: based on question index ────────────────────────────
+    function updateProgressDisplay(done) {
+        const total    = currentQuestions.length || 1;
+        const answered = done ? total : currentQuestionIndex;
+        const pct = Math.round((answered / total) * 100);
+        document.getElementById('chatProgressBar').style.width   = pct + '%';
+        document.getElementById('chatProgressBadge').textContent = `${answered} / ${total}`;
+    }
+
+    // ─── All endpoints answered → Phase 2 ───────────────────────────────
+    function onAllQuestionsAnswered() {
+        // ✅ v3.1: currentSessionId 為 null 表示 session 已被新請求覆蓋，忽略殘留回呼
+        if (!currentSessionId) {
+            console.warn('onAllQuestionsAnswered: currentSessionId is null, ignoring stale callback');
+            return;
+        }
+        document.getElementById('chatInputArea').style.display    = 'none';
+        document.getElementById('chatCompletionArea').style.display = 'none';
+        document.getElementById('epRulesBanner').style.display    = 'none';
+        updateProgressDisplay(true);
+
+        document.getElementById('chatPhase1').style.display = 'none';
+        document.getElementById('chatPhase2').style.display = 'flex';
+        document.getElementById('chatbotSubtitle').textContent  = 'Auto-validating & fixing...';
+        document.getElementById('chatProgressBadge').textContent = '✓ Done';
+
+        startResultPolling(currentSessionId);
+    }
+
+    // ─── Phase 2：Checklist polling ──────────────────────────────────────
+    function startChecklistPolling(sessionId) {
+        let attempts = 0;
+        const maxAttempts = 180;  // 最多等 4.5 分鐘（HTTP 探測需要時間）
+
+        document.getElementById('completionStatusText').textContent =
+            'Regenerating scripts with equivalence partitioning rules...';
+
+        checklistPollTimer = setInterval(async () => {
+            attempts++;
+            if (attempts > maxAttempts) {
+                clearInterval(checklistPollTimer);
+                // 逾時跳過 checklist，直接等最終結果
+                startResultPolling(sessionId);
+                return;
+            }
+
+            try {
+                const resp = await fetch(`/api/latga/interactive/checklist/${sessionId}`);
+                if (!resp.ok) return;
+                const data = await resp.json();
+
+                if (data.available && data.payload) {
+                    clearInterval(checklistPollTimer);
+                    checklistPollTimer = null;
+                    showChecklistPhase(data.payload, sessionId);
+                }
+            } catch (e) {
+                console.warn('Checklist poll error:', e);
+            }
+        }, 2500);
+    }
+
+    // ─── Show Phase 2 checklist panel ───────────────────────────────────
+    function showChecklistPhase(jsonPayload, sessionId) {
+        let scenarios;
+        try {
+            scenarios = JSON.parse(jsonPayload);
+        } catch(e) {
+            startResultPolling(sessionId);
+            return;
+        }
+
+        // 切換到 Phase 2
+        document.getElementById('chatPhase1').style.display = 'none';
+        document.getElementById('chatPhase2').style.display = 'flex';
+        document.getElementById('chatbotSubtitle').textContent = 'HTTP Validation Results';
+
+        const failCount = scenarios.filter(s => !s.pass).length;
+        const passCount = scenarios.filter(s => s.pass).length;
+        document.getElementById('chatProgressBadge').textContent =
+            `✅ ${passCount}  ❌ ${failCount}`;
+
+        const area = document.getElementById('checklistArea');
+        area.innerHTML = '';
+
+        if (scenarios.length === 0) {
+            area.innerHTML = '<div style="text-align:center;padding:30px;color:#888;">No scenarios to display.</div>';
+            return;
+        }
+
+        scenarios.forEach(s => {
+            const card = document.createElement('div');
+            const isDefaultChecked = !s.pass;
+            card.className = 'scenario-check-card' + (s.pass ? ' scenario-pass' : ' scenario-fail');
+            card.dataset.scenarioName = s.name;
+
+            const issueHtml = s.issue
+                ? `<div style="font-size:0.76rem;color:#ef4444;margin-top:4px;word-break:break-all;">
+                     <i class="fas fa-exclamation-circle me-1"></i>${escapeHtml(s.issue)}
+                   </div>`
+                : '';
+
+            const reasonHtml = s.pass
+                ? `<div style="font-size:0.76rem;color:#10b981;margin-top:2px;">HTTP probe passed</div>`
+                : '';
+
+            card.innerHTML = `
+                <input type="checkbox" id="sc_${escapeHtml(s.name)}"
+                       ${isDefaultChecked ? 'checked' : ''}
+                       ${s.pass ? 'disabled style="opacity:0.4"' : ''}>
+                <div style="flex:1;min-width:0;">
+                    <div style="font-size:0.88rem;font-weight:600;color:#2d3748;word-break:break-word;">${escapeHtml(s.name)}</div>
+                    ${issueHtml}${reasonHtml}
+                </div>
+                <span style="padding:3px 10px;border-radius:12px;font-size:0.72rem;font-weight:700;white-space:nowrap;flex-shrink:0;
+                             ${s.pass ? 'background:#d1fae5;color:#065f46;' : 'background:#fee2e2;color:#991b1b;'}">
+                    ${s.pass ? '✅ PASS' : '❌ FAIL'}
+                </span>
+            `;
+
+            if (!s.pass) {
+                card.addEventListener('click', (e) => {
+                    if (e.target.tagName === 'INPUT') return;
+                    const cb = card.querySelector('input');
+                    cb.checked = !cb.checked;
+                    card.classList.toggle('checked', cb.checked);
+                });
+                if (isDefaultChecked) card.classList.add('checked');
+            }
+
+            area.appendChild(card);
+        });
+    }
+
+    // ─── Submit checklist selection ──────────────────────────────────────
+    async function submitChecklistSelection() {
+        document.getElementById('checklistSubmitBtn').disabled = true;
+
+        const checked = document.querySelectorAll('#checklistArea input[type=checkbox]:checked');
+        const selected = Array.from(checked).map(cb => {
+            return cb.closest('.scenario-check-card').dataset.scenarioName;
+        });
+
+        const selection = selected.join(',');
+        console.log('Submitting checklist selection:', selection);
+
+        try {
+            await fetch(`/api/latga/interactive/checklist/${currentSessionId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ selection: selection || 'NONE' })
+            });
+        } catch(e) {
+            console.error('Checklist submit error:', e);
+        }
+
+        // 切回 Phase 1 completion view 並等待最終結果
+        document.getElementById('chatPhase1').style.display = 'flex';
+        document.getElementById('chatPhase2').style.display = 'none';
+        document.getElementById('chatCompletionArea').style.display = 'block';
+        document.getElementById('chatInputArea').style.display = 'none';
+        document.getElementById('completionStatusText').textContent =
+            'Finalizing Karate scripts...';
+
+        startResultPolling(currentSessionId);
+    }
+
+    async function skipChecklistSelection() {
+        try {
+            await fetch(`/api/latga/interactive/checklist/${currentSessionId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ selection: 'NONE' })
+            });
+        } catch(e) { /* ignore */ }
+
+        document.getElementById('chatPhase1').style.display = 'flex';
+        document.getElementById('chatPhase2').style.display = 'none';
+        document.getElementById('completionStatusText').textContent =
+            'Skipped fix — downloading final result...';
+
+        startResultPolling(currentSessionId);
+    }
+
+    // ─── Poll /api/latga/interactive-result/{sessionId} ──────────────────
+    function startResultPolling(sessionId) {
+        const statusEl = document.getElementById('httpValidationStatus');
+
+        const stages = [
+            'Running HTTP probes...',
+            'Analyzing results...',
+            'Auto-fixing assertions...',
+            'Finalizing Karate scripts...',
+        ];
+        let stageIdx = 0;
+
+        let attempts = 0;
+        const maxAttempts = 240;
+
+        const pollTimer = setInterval(async () => {
+            attempts++;
+
+            // 輪替顯示進度文字
+            if (attempts % 8 === 0 && stageIdx < stages.length - 1) {
+                stageIdx++;
+                if (statusEl) {
+                    statusEl.innerHTML = `<span class="spinner-border spinner-border-sm text-primary me-2"></span>${stages[stageIdx]}`;
+                }
+            }
+
+            if (attempts > maxAttempts) {
+                clearInterval(pollTimer);
+                if (statusEl) statusEl.textContent = '⚠ Timed out. Please refresh.';
+                return;
+            }
+
+            try {
+                const resp = await fetch(`/api/latga/interactive-result/${sessionId}`);
+
+                if (resp.status === 202) return; // still pending
+
+                clearInterval(pollTimer);
+
+                if (resp.ok && resp.headers.get('X-Success') === 'true') {
+                    const blob = await resp.blob();
+                    if (statusEl) statusEl.innerHTML = '<i class="fas fa-check-circle text-success me-1"></i>Done! Downloading...';
+                    setTimeout(() => hideChatbotOverlay(), 800);
+                    handleSuccessCallback(blob, {
+                        executionId:    sessionId,
+                        processingTime: '—',
+                        generatedFiles: '1'
+                    });
+                } else {
+                    const text = await resp.text();
+                    hideChatbotOverlay();
+                    handleErrorCallback('Generation failed: ' + text, {});
+                }
+            } catch (e) {
+                console.warn('Result poll error:', e);
+            }
+        }, 2500);
+    }
+
+    // ─── UI helpers ──────────────────────────────────────────────────────
+    function appendBotMessage(text, topic) {
+        const wrap = document.createElement('div');
+        wrap.className = 'chat-msg-bot';
+        wrap.innerHTML = `
+            <div class="chat-avatar">
+                <i class="fas fa-robot text-white" style="font-size:0.7rem;"></i>
+            </div>
+            <div class="bubble">
+                <span style="font-size:0.7rem;font-weight:700;color:#667eea;text-transform:uppercase;letter-spacing:0.5px;display:block;margin-bottom:4px;">${topic || ''}</span>
+                ${escapeHtml(text)}
+            </div>`;
+        appendToChat(wrap);
+    }
+
+    function appendUserMessage(text, isSkip) {
+        const wrap = document.createElement('div');
+        wrap.className = 'chat-msg-user';
+        // 保留換行
+        const html = escapeHtml(text).replace(/\n/g, '<br>');
+        wrap.innerHTML = `<div class="bubble" style="${isSkip ? 'opacity:0.6;font-style:italic;' : ''}">${html}</div>`;
+        appendToChat(wrap);
+    }
+
+    function appendSystemMessage(text) {
+        const wrap = document.createElement('div');
+        wrap.className = 'chat-msg-system';
+        wrap.textContent = text;
+        appendToChat(wrap);
+    }
+
+    function appendToChat(el) {
+        const messages = document.getElementById('chatMessages');
+        messages.appendChild(el);
+        scrollChatToBottom();
+    }
+
+    function scrollChatToBottom() {
+        const el = document.getElementById('chatMessages');
+        el.scrollTop = el.scrollHeight;
+    }
+
+    function escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function getCurrentTimestamp() {
+        const d = new Date();
+        return d.getFullYear().toString()
+            + String(d.getMonth()+1).padStart(2,'0')
+            + String(d.getDate()).padStart(2,'0')
+            + '_'
+            + String(d.getHours()).padStart(2,'0')
+            + String(d.getMinutes()).padStart(2,'0')
+            + String(d.getSeconds()).padStart(2,'0');
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // Swagger Repair WebSocket Flow（EditorGPT 互動問答）— v2 批次協議
+    //
+    // 協議對應：
+    //   ANALYZING    → 分析中
+    //   ISSUES_FOUND → 顯示「找到 N 個問題，生成 M 道確認題」
+    //   QUESTION     → { questionId, questionIndex, totalQuestions, location,
+    //                     severity, questionText, hint, options:[{value,label}] }
+    //   APPLYING     → 套用中
+    //   DONE         → { swagger, stats:{patched, skipped} }
+    //   NO_ISSUES    → 無問題，直接視為完成
+    //   ERROR        → 錯誤訊息
+    // ═══════════════════════════════════════════════════════════════════════
+
+    let repairWs = null;
+    let repairCurrentQuestion = null;   // 完整的 QUESTION 訊息物件
+    let repairFinalSwagger = null;
+    let repairOriginalSwaggerText = null; // 保留原始文字，NO_ISSUES 時直接用這個
+    let repairOriginalFileName = 'swagger';
+
+    function startSwaggerRepair(swaggerText, fileName) {
+        repairOriginalFileName = fileName.replace(/\.[^.]+$/, '');
+        repairOriginalSwaggerText = swaggerText;
+        repairFinalSwagger = null;
+        repairCurrentQuestion = null;
+
+        // Show overlay
+        document.getElementById('swaggerRepairOverlay').style.display = 'block';
+        document.getElementById('repairLog').innerHTML = '<div style="text-align:center;padding:20px;color:#888;"><span class="spinner-border spinner-border-sm text-primary me-2"></span>Connecting to AI...</div>';
+        document.getElementById('repairQuestionArea').style.display = 'none';
+        document.getElementById('repairFooter').style.display = 'none';
+        document.getElementById('repairProgressBar').style.width = '0%';
+        document.getElementById('repairProgressBadge').textContent = 'Q 0';
+        document.getElementById('repairSubtitle').textContent = 'Analyzing your Swagger...';
+
+        const wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/swagger-repair';
+        repairWs = new WebSocket(wsUrl);
+
+        repairWs.onopen = () => {
+            console.log('[SwaggerRepair] WS open, sending START');
+            repairWs.send(JSON.stringify({ type: 'START', swagger: swaggerText }));
+        };
+
+        repairWs.onmessage = (evt) => {
+            try {
+                const msg = JSON.parse(evt.data);
+                console.log('[SwaggerRepair] received:', msg.type, msg);
+                handleRepairMessage(msg);
+            } catch(e) {
+                console.error('[SwaggerRepair] parse error', e);
+            }
+        };
+
+        repairWs.onerror = (e) => {
+            console.error('[SwaggerRepair] WS error', e);
+            repairAddLog('Connection error. Please try again.', 'deciding');
+        };
+
+        repairWs.onclose = (evt) => {
+            console.log('[SwaggerRepair] WS closed | code=' + evt.code + ' reason=' + evt.reason);
+            if (evt.code !== 1000 && evt.code !== 1001 && !repairFinalSwagger) {
+                repairAddLog(
+                    '<i class="fas fa-exclamation-triangle me-2"></i>' +
+                    '<strong>Connection closed unexpectedly</strong> (code ' + evt.code + '). ' +
+                    (evt.code === 1009
+                        ? 'Swagger file may be too large for the server buffer. Check server config.'
+                        : 'Please try again.'),
+                    'deciding'
+                );
+            }
+        };
+    }
+
+    function handleRepairMessage(msg) {
+        switch(msg.type) {
+            case 'ANALYZING':
+                repairAddLog('<span class="spinner-border spinner-border-sm me-2" style="width:12px;height:12px;"></span>AI is analyzing your Swagger document...', 'deciding');
+                document.getElementById('repairSubtitle').textContent = 'Analyzing...';
+                document.getElementById('repairQuestionArea').style.display = 'none';
+                document.getElementById('repairFooter').style.display = 'none';
+                break;
+
+            case 'ISSUES_FOUND':
+                repairAddLog(
+                    '<i class="fas fa-search me-2"></i>Found <strong>' + msg.issueCount + '</strong> issue(s), ' +
+                    'generated <strong>' + msg.questionCount + '</strong> question(s) to confirm.',
+                    'deciding'
+                );
+                document.getElementById('repairProgressBadge').textContent = 'Q 0 / ' + msg.questionCount;
+                break;
+
+            case 'NO_ISSUES':
+                repairAddLog('<i class="fas fa-check-circle me-2"></i>No issues found — your Swagger is already in good shape!', 'done-item');
+                document.getElementById('repairProgressBar').style.width = '100%';
+                document.getElementById('repairSubtitle').textContent = 'Complete!';
+                document.getElementById('repairQuestionArea').style.display = 'none';
+                document.getElementById('repairFooter').style.display = 'none';
+                repairFinalSwagger = repairOriginalSwaggerText;
+                repairShowDownloadArea();
+                if (repairWs) repairWs.close();
+                break;
+
+            case 'QUESTION':
+                repairCurrentQuestion = msg;
+                document.getElementById('repairProgressBadge').textContent =
+                    'Q ' + msg.questionIndex + ' / ' + msg.totalQuestions;
+                document.getElementById('repairProgressBar').style.width =
+                    Math.round((msg.questionIndex - 1) / msg.totalQuestions * 100) + '%';
+                document.getElementById('repairSubtitle').textContent = msg.location || 'Confirm change';
+                renderRepairQuestion(msg);
+                break;
+
+            case 'APPLYING':
+                repairAddLog('<i class="fas fa-wrench me-2"></i>Applying all confirmed changes to the Swagger...', 'patching');
+                document.getElementById('repairSubtitle').textContent = 'Applying fixes...';
+                document.getElementById('repairQuestionArea').style.display = 'none';
+                document.getElementById('repairFooter').style.display = 'none';
+                break;
+
+            case 'DONE':
+                repairFinalSwagger = msg.swagger;
+                const stats = msg.stats || {};
+                document.getElementById('repairProgressBar').style.width = '100%';
+                document.getElementById('repairSubtitle').textContent = 'Complete!';
+                document.getElementById('repairQuestionArea').style.display = 'none';
+                document.getElementById('repairFooter').style.display = 'none';
+                repairAddLog(
+                    '<i class="fas fa-check-circle me-2"></i><strong>Repair complete!</strong> ' +
+                    (stats.patched || 0) + ' fixed, ' + (stats.skipped || 0) + ' skipped.',
+                    'done-item'
+                );
+                repairShowDownloadArea();
+                if (repairWs) repairWs.close();
+                break;
+
+            case 'ERROR':
+                repairAddLog('<i class="fas fa-exclamation-circle me-2"></i>Error: ' + escapeHtml(msg.message || ''), 'deciding');
+                break;
+        }
+    }
+
+    function renderRepairQuestion(msg) {
+        document.getElementById('repairQuestionText').textContent = msg.questionText || '';
+        document.getElementById('repairLocationTag').textContent = msg.location || '';
+
+        // Severity badge
+        const severityColors = { HIGH: '#ef4444', MEDIUM: '#f59e0b', LOW: '#3b82f6' };
+        const sev = msg.severity || 'MEDIUM';
+        document.getElementById('repairLocationTag').style.background = (severityColors[sev] || '#8B5CF6') + '22';
+        document.getElementById('repairLocationTag').style.color = severityColors[sev] || '#8B5CF6';
+
+        // Hint (替代原本的 suggestedValue 顯示區)
+        const suggestedEl = document.getElementById('repairSuggested');
+        const suggestedText = document.getElementById('repairSuggestedText');
+        if (msg.hint && msg.hint.trim()) {
+            suggestedEl.style.display = 'block';
+            suggestedText.textContent = msg.hint;
+        } else {
+            suggestedEl.style.display = 'none';
+        }
+
+        // Options：每個 option 是 {value, label}，點擊後直接送出該 value
+        const optsEl = document.getElementById('repairOptions');
+        optsEl.innerHTML = '';
+        const input = document.getElementById('repairAnswerInput');
+        input.value = '';
+
+        if (msg.options && msg.options.length > 0) {
+            msg.options.forEach(opt => {
+                const btn = document.createElement('button');
+                btn.className = 'repair-opt-btn';
+                btn.textContent = opt.label || opt.value;
+                btn.dataset.value = opt.value;
+                btn.onclick = () => {
+                    optsEl.querySelectorAll('.repair-opt-btn').forEach(b => b.classList.remove('selected'));
+                    btn.classList.add('selected');
+                    // customInput 類選項才需要使用者輸入文字框；其餘選項直接記住 value 並清空輸入框
+                    if (opt.value === 'customInput') {
+                        input.value = '';
+                        input.focus();
+                    } else {
+                        input.value = '';
+                    }
+                    input.dataset.selectedOptionValue = opt.value;
+                };
+                optsEl.appendChild(btn);
+            });
+        }
+        // 清除上一題殘留的選項記憶
+        delete input.dataset.selectedOptionValue;
+
+        document.getElementById('repairSkipBtn').style.display = 'block';
+
+        document.getElementById('repairQuestionArea').style.display = 'block';
+        document.getElementById('repairFooter').style.display = 'flex';
+        input.focus();
+    }
+
+    function repairAddLog(html, cls) {
+        const log = document.getElementById('repairLog');
+        const initial = log.querySelector('div[style*="text-align:center"]');
+        if (initial) initial.remove();
+
+        const item = document.createElement('div');
+        item.className = 'repair-log-item ' + (cls || '');
+        item.innerHTML = html;
+        log.appendChild(item);
+        log.scrollTop = log.scrollHeight;
+    }
+
+    function repairSubmitAnswer() {
+        if (!repairWs || repairWs.readyState !== WebSocket.OPEN || !repairCurrentQuestion) return;
+
+        const input = document.getElementById('repairAnswerInput');
+        const typedText = input.value.trim();
+        const selectedOptionValue = input.dataset.selectedOptionValue;
+
+        // 優先順序：選了選項（非 customInput）→ 用該 value；
+        //          選了 customInput 或沒選選項但有輸入文字 → 用輸入框文字；
+        //          都沒有 → 提示
+        let answerToSend;
+        let displayText;
+
+        if (selectedOptionValue && selectedOptionValue !== 'customInput') {
+            answerToSend = selectedOptionValue;
+            const btn = document.querySelector('.repair-opt-btn.selected');
+            displayText = btn ? btn.textContent : selectedOptionValue;
+        } else if (typedText) {
+            answerToSend = typedText;
+            displayText = typedText;
+        } else {
+            showNotification('Notice', 'Please select an option or type an answer', 'warning');
+            return;
+        }
+
+        const qText = repairCurrentQuestion.questionText || '';
+        repairAddLog('<i class="fas fa-comment me-2"></i>Your answer for <em>' + escapeHtml(qText.substring(0,60)) + '</em>: <strong>' + escapeHtml(displayText.substring(0,80)) + '</strong>', 'done-item');
+
+        repairWs.send(JSON.stringify({
+            type: 'ANSWER',
+            questionId: repairCurrentQuestion.questionId,
+            answer: answerToSend
+        }));
+
+        document.getElementById('repairQuestionArea').style.display = 'none';
+        document.getElementById('repairFooter').style.display = 'none';
+        repairCurrentQuestion = null;
+    }
+
+    function repairSkipQuestion() {
+        if (!repairWs || repairWs.readyState !== WebSocket.OPEN || !repairCurrentQuestion) return;
+        repairAddLog('<i class="fas fa-step-forward me-2"></i>Skipped question', 'skipped');
+        repairWs.send(JSON.stringify({
+            type: 'ANSWER',
+            questionId: repairCurrentQuestion.questionId,
+            answer: 'skipThisIssue'
+        }));
+        document.getElementById('repairQuestionArea').style.display = 'none';
+        document.getElementById('repairFooter').style.display = 'none';
+        repairCurrentQuestion = null;
+    }
+
+    function repairSkipAll() {
+        if (!repairWs || repairWs.readyState !== WebSocket.OPEN) return;
+        repairAddLog('<i class="fas fa-forward me-2"></i>Skipping all remaining questions...', 'skipped');
+        repairWs.send(JSON.stringify({ type: 'SKIP_ALL' }));
+    }
+
+    function repairShowDownloadArea() {
+        const log = document.getElementById('repairLog');
+        const dl = document.createElement('div');
+        dl.style.cssText = 'margin-top:12px;padding:14px;background:#d1fae5;border-radius:10px;display:flex;align-items:center;gap:12px;';
+        dl.innerHTML = '<i class="fas fa-download" style="color:#059669;font-size:1.2rem;"></i>' +
+            '<div style="flex:1;"><div style="font-weight:700;color:#065f46;">Enhanced Swagger ready!</div>' +
+            '<div style="font-size:0.82rem;color:#047857;">Click to download the repaired file.</div></div>' +
+            '<button onclick="repairDownloadAndClose()" style="background:#059669;color:#fff;border:none;border-radius:10px;padding:10px 20px;font-weight:600;cursor:pointer;">Download</button>';
+        log.appendChild(dl);
+        log.scrollTop = log.scrollHeight;
+    }
+
+    function repairDownloadAndClose() {
+        if (!repairFinalSwagger) return;
+        const isJson = repairFinalSwagger.trim().startsWith('{');
+        const ext = isJson ? '.json' : '.yaml';
+        const ts = getCurrentTimestamp();
+        const fname = 'repaired_' + repairOriginalFileName + '_' + ts + ext;
+        const blob = new Blob([repairFinalSwagger], { type: isJson ? 'application/json' : 'application/x-yaml' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = fname; a.click();
+        URL.revokeObjectURL(url);
+
+        setTimeout(() => {
+            document.getElementById('swaggerRepairOverlay').style.display = 'none';
+            if (repairWs) repairWs.close();
+            showNotification('Download Complete', fname + ' has been downloaded.', 'success');
+        }, 500);
     }
 </script>
 </body>

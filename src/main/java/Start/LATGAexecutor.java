@@ -20,13 +20,13 @@ import org.springframework.context.annotation.ComponentScan;
  * @author StructuralBlackbox Team
  * @version 4.1 - Web Edition (整合 KarateMerger)
  */
-@SpringBootApplication
+@SpringBootApplication(scanBasePackages = {"Start", "Karate", "SwaggerEditor"})
 @ComponentScan(basePackages = {
         "Start",
         "Karate",          //  掃描 Karate 包（包含 KarateMerger 和相關工具）
         "UserBehavior",
         "FileChooser",
-        "SwaggerEditor"    // EditorGPT 包掃描
+        "SwaggerEditor",// EditorGPT 包掃描
 })
 public class LATGAexecutor {
 

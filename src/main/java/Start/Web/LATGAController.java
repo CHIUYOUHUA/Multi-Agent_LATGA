@@ -25,6 +25,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
@@ -45,10 +47,18 @@ public class LATGAController {
     @Autowired(required = false)
     private KarateMerger karateMerger; //  新增 Karate 合併服務
 
+    @Autowired
+    private Karate.KarateGeneratorGPT karateGeneratorGPT;
+
     private static final String KARATE_OUTPUT_DIRECTORY = "output/karate";
     private static final String SWAGGER_OUTPUT_DIRECTORY = "output/swagger";
     private static final String MERGE_OUTPUT_DIRECTORY = "output/merge"; //  合併輸出目錄
     private static final long PROCESSING_TIMEOUT_MINUTES = 10;
+
+    /** 儲存 interactive 模式的非同步結果：sessionId → 下載內容 */
+    private final Map<String, byte[]> interactiveResults = new ConcurrentHashMap<>();
+    private final Map<String, String> interactiveFileNames = new ConcurrentHashMap<>();
+    private final Map<String, String> interactiveErrors = new ConcurrentHashMap<>();
 
     /**
      *  主要執行端點 - 支援四種模式和自定義 Prompt
@@ -96,6 +106,10 @@ public class LATGAController {
                 case "structural":
                 case "behavioral":
                     result = handleKarateMode(mode, fileDataList, customPrompt, executionId, startTime);
+                    break;
+                case "structural-interactive":
+                case "behavioral-interactive":
+                    result = handleKarateModeInteractive(mode, fileDataList, customPrompt, executionId, startTime);
                     break;
                 default:
                     throw new ValidationException("不支援的模式: " + mode);
@@ -304,6 +318,113 @@ public class LATGAController {
         } catch (Exception e) {
             throw new ProcessingException("Karate合併執行失敗: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Interactive 模式：立刻回傳 sessionId（JSON），背景執行生成，
+     * 前端輪詢問題並回答，完成後可用 /download/{sessionId} 下載結果。
+     */
+    private ResponseEntity<Resource> handleKarateModeInteractive(String mode, List<FileData> fileDataList,
+                                                                 String customPrompt, String executionId,
+                                                                 long startTime) throws ProcessingException {
+        System.out.println(" 執行 Karate Interactive 模式: " + mode.toUpperCase());
+        System.out.println(" Session ID: " + executionId);
+
+        clearOldGeneratedFiles(KARATE_OUTPUT_DIRECTORY);
+
+        // 背景執行：非同步，不等待完成
+        CompletableFuture.runAsync(() -> {
+            try {
+                System.out.println(" [Interactive] 背景執行開始，Session: " + executionId);
+                modeRunner.runWithSession(mode, fileDataList, customPrompt, executionId);
+
+                // 執行完畢後找 .feature 檔並存到 map
+                FeatureFileResult featureResult = findGeneratedFeatureFile();
+                if (featureResult.isSuccess()) {
+                    interactiveResults.put(executionId, featureResult.getFileContent().getBytes(StandardCharsets.UTF_8));
+                    interactiveFileNames.put(executionId, featureResult.getFileName());
+                    System.out.println(" [Interactive] 完成，Session: " + executionId);
+                } else {
+                    interactiveErrors.put(executionId, "找不到生成的 .feature 檔案");
+                    System.err.println(" [Interactive] 找不到檔案，Session: " + executionId);
+                }
+            } catch (Exception e) {
+                interactiveErrors.put(executionId, e.getMessage());
+                System.err.println(" [Interactive] 執行失敗: " + e.getMessage());
+            }
+        });
+
+        // 立刻回傳 sessionId（前端用於輪詢）
+        // 以純文字夾帶 X-Session-ID header 回傳，前端接到後立刻開始輪詢問題
+        String responseText = "{\"sessionId\":\"" + executionId + "\",\"status\":\"started\",\"message\":\"Interactive validation started\"}";
+        byte[] bytes = responseText.getBytes(StandardCharsets.UTF_8);
+        ByteArrayResource resource = new ByteArrayResource(bytes);
+
+        return ResponseEntity.ok()
+                .header("X-Execution-ID", executionId)
+                .header("X-Session-ID", executionId)
+                .header("X-Interactive-Mode", "true")
+                .header("X-Processing-Time", "0")
+                .header("X-Generated-Files", "0")
+                .header("X-Success", "true")
+                .header("X-File-Type", "interactive-pending")
+                .header("Access-Control-Expose-Headers",
+                        "X-Execution-ID,X-Session-ID,X-Interactive-Mode,X-Processing-Time,X-Generated-Files,X-Success,X-File-Type")
+                .contentType(MediaType.APPLICATION_JSON)
+                .contentLength(bytes.length)
+                .body(resource);
+    }
+
+    /**
+     * Interactive 模式結果下載端點。
+     * 前端在使用者回答完所有問題後，輪詢此端點直到結果就緒。
+     *
+     * GET /api/latga/interactive-result/{sessionId}
+     * 回傳：
+     *   - 202 Accepted：仍在執行中
+     *   - 200 OK：結果就緒，回傳 .feature 檔案
+     *   - 500 Internal Server Error：執行失敗
+     */
+    @GetMapping("/interactive-result/{sessionId}")
+    public ResponseEntity<Resource> getInteractiveResult(@PathVariable String sessionId) {
+        // 執行失敗
+        if (interactiveErrors.containsKey(sessionId)) {
+            String error = interactiveErrors.remove(sessionId);
+            interactiveResults.remove(sessionId);
+            interactiveFileNames.remove(sessionId);
+            return createErrorResponse("Interactive 執行失敗: " + error, sessionId, System.currentTimeMillis(), 500);
+        }
+
+        // 結果就緒
+        if (interactiveResults.containsKey(sessionId)) {
+            byte[] fileBytes = interactiveResults.remove(sessionId);
+            String fileName = interactiveFileNames.remove(sessionId);
+            if (fileName == null) fileName = "karate_interactive_" + sessionId + ".feature";
+            if (!fileName.toLowerCase().endsWith(".feature")) fileName += ".feature";
+
+            ByteArrayResource resource = new ByteArrayResource(fileBytes);
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                    .header("X-Execution-ID", sessionId)
+                    .header("X-Session-ID", sessionId)
+                    .header("X-Success", "true")
+                    .header("X-File-Type", "karate-feature")
+                    .header("Access-Control-Expose-Headers",
+                            "X-Execution-ID,X-Session-ID,X-Success,X-File-Type")
+                    .contentType(MediaType.TEXT_PLAIN)
+                    .contentLength(fileBytes.length)
+                    .body(resource);
+        }
+
+        // 仍在執行 - 202 Accepted
+        String pending = "{\"sessionId\":\"" + sessionId + "\",\"status\":\"pending\"}";
+        byte[] pendingBytes = pending.getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.accepted()
+                .header("X-Session-ID", sessionId)
+                .header("X-Status", "pending")
+                .contentType(MediaType.APPLICATION_JSON)
+                .contentLength(pendingBytes.length)
+                .body(new ByteArrayResource(pendingBytes));
     }
 
     /**
@@ -735,7 +856,7 @@ public class LATGAController {
             throw new ValidationException("未上傳任何檔案");
         }
 
-        List<String> supportedModes = List.of("structural", "behavioral", "editorgpt", "karate-merger");
+        List<String> supportedModes = List.of("structural", "behavioral", "editorgpt", "karate-merger", "structural-interactive", "behavioral-interactive");
         if (!supportedModes.contains(mode.toLowerCase())) {
             throw new ValidationException("無效的模式: " + mode);
         }

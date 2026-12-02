@@ -4,7 +4,8 @@ import FileChooser.MultiFileChooser.FileData;
 
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.openai.OpenAiChatModel;
+//import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -27,7 +28,7 @@ import java.util.List;
 public class UserBehaviorGPT {
 
     @Autowired
-    private OpenAiChatModel chatModel;
+    private ChatModel chatModel;
 
     // Prompt 檔案路徑
     private static final String PROMPT_FILE = "prompts/gherkin_prompt.txt";

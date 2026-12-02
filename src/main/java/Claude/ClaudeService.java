@@ -28,7 +28,7 @@ class ClaudeService {
     @Value("${claude.model:claude-sonnet-4-20250514}")
     private String model;
 
-    @Value("${claude.max.tokens:1024}")
+    @Value("${claude.max.tokens:4096}")
     private int maxTokens;
 
     @Value("${claude.timeout.seconds:60}")

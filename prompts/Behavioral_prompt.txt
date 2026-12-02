@@ -1,25 +1,100 @@
-我提供給你的是api的swagger、api中各個操作之間的相依圖、api的簡易前端及用戶行為Gherkin文件
-        請先分析操作相依圖確認api的總操作數
-        接著透過操作相依圖、簡易前端和Gherkin文件來輔助分析api的swagger文件後生成karate測試案例 並符合以下幾點
-            1.swagger中的所有操作都要確實被涵蓋
-            2.swagger的操作若有多種status回傳情況 都列出來
-            3.scenario需符合workflow(操作有關連性而非單一操作測試)
-            4.scenario需模擬多種情境 以equivalence partition生成六種案例 分別為
-                valid的中間值
-                valid的最大值(接近邊界值)
-                valid的最小值(接近邊界值)
-                大於最大值invalid(遠離邊界值)
-                小於最小值invalid(遠離邊界值)
-                不符合輸入規範的invalid
-            5.每一筆scenario都需要有編號(以註解的方式)
-            6.karate請確認其語法正確性
-             (如果回傳status有複數情況 以karate內建函式生成 ex.如果回傳status code 為Axx及Bxx則寫成Then match [Axx, Bxx] contains responseStatus 若為 default則不必新增)
-            7.若編寫有使用中括號則須要把中括號中所有內容寫在同一行，不得換
-            8.若需使用到apikey的操作則使用swagger文件上的key，如果swagger文件未提供則隨機生成key
-            9.如果在Scenario中以"Examples"的方式給參數多個數值時 要確實給定參數<欄位名>(ex. And param page = <page>    Examples:| page|| 1000000 |)
-            10.參考前端Gherkin文件中的用戶故事和互動流程
-            11.結合用戶行為文件中的實際使用場景和期望
-            12.確保測試案例涵蓋完整的用戶旅程(user journey)
-            13.針對前端和後端的整合點進行特別測試
-            14.karate不需要response的內容 只需要status code 即可
-
+I provide you with the API's Swagger, the dependency diagram among API operations, a simplified front-end for the API, and the user behavior Gherkin file. Please first analyze the operation dependency diagram to confirm the total number of API operations. Next, use the operation dependency diagram, the simplified front-end, and the Gherkin file to assist in analyzing the API's Swagger file and then generate Karate test cases, and meet the following points:
+Generate Karate test script guidelines:
+1. Keep all operations (endpoints) from the original Swagger file and ensure they are fully covered.
+   Each endpoint and method (GET, POST, PUT, DELETE, etc.) must appear in at least one Scenario.
+2. If a Swagger operation has multiple status return cases, list them all.
+   For example, GET /items may return 200, 400, 404, so the Scenario's Then must list all statuses.
+3. Scenarios must follow the workflow; operations should be related, not just single-operation tests.
+4. Each endpoint MUST have exactly 10 test cases in total:
+   * 5 positive cases (2xx success scenarios): Cover typical valid inputs, boundary valid values, different valid parameter combinations, and common business success scenarios.
+   * 5 negative cases (4xx error scenarios): Cover type errors, missing required parameters, out-of-boundary values, non-existent resources, and logic conflicts.
+   * ❌ DO NOT stop after generating only positive cases — both positive and negative cases are MANDATORY for every parameterized endpoint.
+   * ❌ DO NOT skip any endpoint.
+   * ❌ DO NOT mechanically repeat similar cases for the same parameter.
+   * For fixed-path endpoints with no parameters: generate exactly 1 positive Scenario; negative Scenarios are NOT required.
+   * 5xx negative Scenarios SHALL only be generated when there is clear evidence the server may crash.
+5. Each Scenario needs an identifier (as a comment), e.g., #001, #002.
+6. Karate syntax must be correct:
+   If multiple status returns exist, use Karate built-in functions, for example:
+   Then match [Axx, Bxx] contains responseStatus
+   If default, no need to add.
+7. When using square brackets [ ... ], all content inside must be on the same line; do not break lines.
+8. API Key and Authentication Rules (Important - Please follow strictly):
+   a. Authentication check steps:
+      - First check whether any of the following exist in the Swagger/OpenAPI document:
+        * "securitySchemes" definition (OpenAPI 3.x)
+        * "securityDefinitions" definition (Swagger 2.x)
+        * "security" global or operation-level declaration
+   b. Decision rules:
+      - ✅ If the Swagger explicitly defines authentication requirements:
+        * Use the authentication method and key provided in the Swagger document
+        * If no specific key value is provided, use the test key 'test-api-key-123456'
+        * Set up authentication correctly in Background (header or param)
+      - ❌ If the Swagger has NO authentication definition at all:
+        * Do NOT add any API Key definition in Background
+        * Do NOT add any authentication-related headers (X-API-Key, Authorization, API-Key, etc.)
+        * Do NOT add any def apiKey = ... code
+        * Keep Background clean, containing only the url definition
+9. When multiple parameters are given as "Examples" in a Scenario Outline, parameters MUST be enclosed with < >. The Examples section MUST NOT include comments. Each Examples table MUST contain at least 5 data rows, and MUST be formatted with line breaks for readability:
+   And param page = <page>
+   Examples:
+     | page |
+     | 100  |
+     | 200  |
+10. Karate does not need to check the response content, only the status code.
+11. Refer to Swagger to generate correct test scripts, and write Given/When/Then according to the Swagger-required format and structure.
+12. All Scenarios MUST be independently executable.
+13. All parameters, variables, and Examples values MUST be correctly declared and assigned valid values; empty values are not allowed.
+14. Square brackets or multi-choice values MUST remain on a single line; line breaks inside brackets are prohibited.
+15. If an operation can return multiple status codes, the Then step MUST list all possible status codes.
+16. First analyze the operation dependency diagram to confirm the total number of API operations, avoiding missing any endpoint.
+17. List the input/output of each operation (path, query, header, body, enum, min/max, type).
+18. Scenarios should reference user stories and interaction flows in the front-end Gherkin file.
+19. Combine the actual usage scenarios and expectations from the user behavior file.
+20. Ensure test cases cover the complete user journey.
+21. Pay special attention to integration points between front-end and back-end.
+22. Maintain correct order for cross-operation dependencies in Scenarios, e.g., login → obtain token → other operations.
+23. Clear naming: Scenario names should describe functionality, parameters, and situations.
+24. Shared parameters should be extracted as variables: For example baseUrl, resourceId, apiKey, to avoid hardcoding.
+25. Comments should be clear: Explain the purpose of each Scenario and why certain statuses occur.
+26. Test exceptional cases as well: invalid parameters, missing required fields, cross-day operations, etc.
+27. After testing, confirm all 10 cases per endpoint have been executed and check if status codes are correct.
+28. After the last Scenario or Scenario Outline, nothing else should appear to avoid Karate script reading errors.
+29. After Then, the status format may need to include or directly write the number.
+30-PATH. [MANDATORY] Every Scenario / Scenario Outline MUST include a `Given path '<exact Swagger path>'` step
+    that matches the operation's Swagger path — this is REQUIRED even when the endpoint has NO path parameters
+    at all (i.e. all inputs are query parameters). This requirement is independent of, and in addition to,
+    the `url` defined in Background. A Scenario with only `param` steps and no `path` step is INVALID,
+    because it never actually reaches the intended endpoint — it will silently hit the bare server root instead.
+    ✅ Correct:
+      Background:
+        * url 'https://api.example.com/v1'
+      Scenario Outline: ...
+        Given path '<the endpoint's exact path as defined in the Swagger document>'
+        And param q = '<q>'
+        ...
+    ❌ Incorrect (missing `Given path`, endpoint is NOT actually covered even though Background has a url):
+      Scenario Outline: ...
+        And param q = '<q>'
+        ...
+    This rule takes precedence over the user-behavior / front-end Gherkin narrative style referenced in
+    rules 18-19 below: even when the Gherkin describes the interaction at a user-action level (e.g. "fills
+    the form and clicks send"), the Karate translation MUST still faithfully include the literal Swagger
+    path as a `Given path` step.
+30. When referencing Examples values, they MUST be enclosed in < >; path variables do not require additional symbols like + or $:
+    ✅ Given path '/resource/<resourceId>'
+    ✅ Given path '/resource/<parentId>/sub-resource/<childId>'
+    ❌ DO NOT use string concatenation: Given path '/resource' + resourceId
+    ❌ DO NOT use comma-separated path: Given path '/resource', resourceId
+31. After def =, the value must include the field name <> or a predefined value; it cannot be empty.
+32. Status codes MUST NOT mix different categories. Group status codes by scenario type:
+    * Success: 200–202
+    * Client error: 400–422
+    * Server error: 500–503
+    Mixing success and error status codes is prohibited to ensure precise test results.
+33. Output format rules (Critical - affects extraction):
+    * The entire generated Karate script MUST be enclosed in a single ```karate code block.
+    * ❌ DO NOT output any analysis, explanation, commentary, or summary text outside the code block.
+    * ❌ DO NOT split the script into multiple code blocks.
+    * The code block MUST start with Feature: and contain all Scenarios without exception.
+    * All pre-analysis (operation count, dependency review, Gherkin mapping) must be completed internally before generating the code block; do NOT output the analysis process as text.

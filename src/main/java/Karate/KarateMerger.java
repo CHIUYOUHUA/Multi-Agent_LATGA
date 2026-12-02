@@ -3,109 +3,98 @@ package Karate;
 import FileChooser.MultiFileChooser.FileData;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.chat.model.ChatModel;
 
 import Karate.tools.KarateFileSaver;
 import Karate.tools.KarateContentExtractor;
 import Karate.tools.KarateExecutor;
-import Karate.tools.TestCaseVerification; //  更新為統一的驗證服務
+import Karate.tools.TestCaseVerification;
 
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * Karate檔案合併服務
- * 提供兩個Karate檔案的智能合併功能，確保合併後的內容符合Karate設計規範
+ * Karate檔案合併服務 v2.1
  *
- * @author StaticBlackbox Team
- * @version 2.0 - Updated to use unified TestCaseVerification
+ * v2.1 修正：對應 TestCaseVerification v3.0 實際 API
+ * - AnalysisResult      → ValidationResult
+ * - performStaticAnalysis() → performPhase1Validation()
+ * - isCompliant()       → isSuccess()
+ * - getFailedItems()    → getScenarioErrors() mapped to strings
  */
 @Service
 public class KarateMerger {
 
     private final KarateContentExtractor contentExtractor;
     private final KarateExecutor executor;
-    private final TestCaseVerification verificationService; //  統一的驗證和質量保證服務
+    private final TestCaseVerification verificationService;
     private final KarateFileSaver fileSaver;
 
-    /**
-     * 合併配置類
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // MergeConfig
+    // ════════════════════════════════════════════════════════════════════════
+
     public static class MergeConfig {
         private String mergedFeatureName = "MergedFeature";
         private String mergedFeatureDescription = "Merged from multiple Karate files";
-        private boolean enableScenarioRenumbering = true;
+        private boolean enableScenarioRenumbering = false;
         private boolean enableQualityCheck = true;
         private boolean enableSyntaxValidation = true;
         private boolean preserveOriginalComments = true;
         private boolean mergeDuplicateBackgrounds = true;
-        private ScenarioNamingStrategy scenarioNamingStrategy = ScenarioNamingStrategy.KEEP_ORIGINAL_WITH_PREFIX;
+        private ScenarioNamingStrategy scenarioNamingStrategy = ScenarioNamingStrategy.KEEP_ORIGINAL;
         private ConflictResolutionStrategy conflictResolution = ConflictResolutionStrategy.MERGE_ALL;
 
-        // Getters and Setters
-        public String getMergedFeatureName() { return mergedFeatureName; }
-        public void setMergedFeatureName(String mergedFeatureName) { this.mergedFeatureName = mergedFeatureName; }
+        public String getMergedFeatureName()                         { return mergedFeatureName; }
+        public void setMergedFeatureName(String v)                   { this.mergedFeatureName = v; }
+        public String getMergedFeatureDescription()                  { return mergedFeatureDescription; }
+        public void setMergedFeatureDescription(String v)            { this.mergedFeatureDescription = v; }
+        public boolean isEnableScenarioRenumbering()                 { return enableScenarioRenumbering; }
+        public void setEnableScenarioRenumbering(boolean v)          { this.enableScenarioRenumbering = v; }
+        public boolean isEnableQualityCheck()                        { return enableQualityCheck; }
+        public void setEnableQualityCheck(boolean v)                 { this.enableQualityCheck = v; }
+        public boolean isEnableSyntaxValidation()                    { return enableSyntaxValidation; }
+        public void setEnableSyntaxValidation(boolean v)             { this.enableSyntaxValidation = v; }
+        public boolean isPreserveOriginalComments()                  { return preserveOriginalComments; }
+        public void setPreserveOriginalComments(boolean v)           { this.preserveOriginalComments = v; }
+        public boolean isMergeDuplicateBackgrounds()                 { return mergeDuplicateBackgrounds; }
+        public void setMergeDuplicateBackgrounds(boolean v)          { this.mergeDuplicateBackgrounds = v; }
+        public ScenarioNamingStrategy getScenarioNamingStrategy()    { return scenarioNamingStrategy; }
+        public void setScenarioNamingStrategy(ScenarioNamingStrategy v){ this.scenarioNamingStrategy = v; }
+        public ConflictResolutionStrategy getConflictResolution()    { return conflictResolution; }
+        public void setConflictResolution(ConflictResolutionStrategy v){ this.conflictResolution = v; }
 
-        public String getMergedFeatureDescription() { return mergedFeatureDescription; }
-        public void setMergedFeatureDescription(String mergedFeatureDescription) { this.mergedFeatureDescription = mergedFeatureDescription; }
-
-        public boolean isEnableScenarioRenumbering() { return enableScenarioRenumbering; }
-        public void setEnableScenarioRenumbering(boolean enableScenarioRenumbering) { this.enableScenarioRenumbering = enableScenarioRenumbering; }
-
-        public boolean isEnableQualityCheck() { return enableQualityCheck; }
-        public void setEnableQualityCheck(boolean enableQualityCheck) { this.enableQualityCheck = enableQualityCheck; }
-
-        public boolean isEnableSyntaxValidation() { return enableSyntaxValidation; }
-        public void setEnableSyntaxValidation(boolean enableSyntaxValidation) { this.enableSyntaxValidation = enableSyntaxValidation; }
-
-        public boolean isPreserveOriginalComments() { return preserveOriginalComments; }
-        public void setPreserveOriginalComments(boolean preserveOriginalComments) { this.preserveOriginalComments = preserveOriginalComments; }
-
-        public boolean isMergeDuplicateBackgrounds() { return mergeDuplicateBackgrounds; }
-        public void setMergeDuplicateBackgrounds(boolean mergeDuplicateBackgrounds) { this.mergeDuplicateBackgrounds = mergeDuplicateBackgrounds; }
-
-        public ScenarioNamingStrategy getScenarioNamingStrategy() { return scenarioNamingStrategy; }
-        public void setScenarioNamingStrategy(ScenarioNamingStrategy scenarioNamingStrategy) { this.scenarioNamingStrategy = scenarioNamingStrategy; }
-
-        public ConflictResolutionStrategy getConflictResolution() { return conflictResolution; }
-        public void setConflictResolution(ConflictResolutionStrategy conflictResolution) { this.conflictResolution = conflictResolution; }
-
-        public static MergeConfig defaultConfig() {
-            return new MergeConfig();
-        }
+        public static MergeConfig defaultConfig() { return new MergeConfig(); }
 
         public static MergeConfig quickMerge() {
-            MergeConfig config = new MergeConfig();
-            config.setEnableQualityCheck(false);
-            config.setEnableSyntaxValidation(false);
-            return config;
+            MergeConfig c = new MergeConfig();
+            c.setEnableQualityCheck(false);
+            c.setEnableSyntaxValidation(false);
+            return c;
         }
     }
 
-    /**
-     * Scenario命名策略
-     */
     public enum ScenarioNamingStrategy {
-        KEEP_ORIGINAL,                    // 保持原始名稱
-        KEEP_ORIGINAL_WITH_PREFIX,        // 原始名稱加前綴 (File1_原始名稱)
-        RENUMBER_SEQUENTIALLY,            // 重新編號 (Scenario_001, Scenario_002)
-        COMBINE_WITH_SOURCE_INFO          // 結合來源資訊 (原始名稱_來源檔案)
+        KEEP_ORIGINAL,
+        KEEP_ORIGINAL_WITH_PREFIX,
+        RENUMBER_SEQUENTIALLY,
+        COMBINE_WITH_SOURCE_INFO
     }
 
-    /**
-     * 衝突解決策略
-     */
     public enum ConflictResolutionStrategy {
-        MERGE_ALL,                        // 合併所有內容
-        FIRST_FILE_PRIORITY,              // 第一個檔案優先
-        SECOND_FILE_PRIORITY,             // 第二個檔案優先
-        INTERACTIVE_RESOLVE               // 互動式解決（暫未實現）
+        MERGE_ALL,
+        FIRST_FILE_PRIORITY,
+        SECOND_FILE_PRIORITY,
+        INTERACTIVE_RESOLVE
     }
 
-    /**
-     * 合併結果類
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // MergeResult
+    // 使用 TestCaseVerification.ValidationResult 取代原本不存在的 AnalysisResult
+    // ════════════════════════════════════════════════════════════════════════
+
     public static class MergeResult {
         private final String mergedContent;
         private final boolean success;
@@ -114,7 +103,7 @@ public class KarateMerger {
         private final List<String> errors;
         private final MergeStatistics statistics;
         private final KarateExecutor.ExecutionResult syntaxValidationResult;
-        private final TestCaseVerification.AnalysisResult qualityAssuranceResult; //  更新類型
+        private final TestCaseVerification.ValidationResult qualityAssuranceResult;
 
         public MergeResult(Builder builder) {
             this.mergedContent = builder.mergedContent;
@@ -127,40 +116,29 @@ public class KarateMerger {
             this.qualityAssuranceResult = builder.qualityAssuranceResult;
         }
 
-        // Getters
-        public String getMergedContent() { return mergedContent; }
-        public boolean isSuccess() { return success; }
-        public String getMessage() { return message; }
-        public List<String> getWarnings() { return warnings; }
-        public List<String> getErrors() { return errors; }
-        public MergeStatistics getStatistics() { return statistics; }
-        public KarateExecutor.ExecutionResult getSyntaxValidationResult() { return syntaxValidationResult; }
-        public TestCaseVerification.AnalysisResult getQualityAssuranceResult() { return qualityAssuranceResult; } //  更新類型
-
-        public boolean hasWarnings() { return !warnings.isEmpty(); }
-        public boolean hasErrors() { return !errors.isEmpty(); }
+        public String getMergedContent()                                     { return mergedContent; }
+        public boolean isSuccess()                                           { return success; }
+        public String getMessage()                                           { return message; }
+        public List<String> getWarnings()                                    { return warnings; }
+        public List<String> getErrors()                                      { return errors; }
+        public MergeStatistics getStatistics()                               { return statistics; }
+        public KarateExecutor.ExecutionResult getSyntaxValidationResult()    { return syntaxValidationResult; }
+        public TestCaseVerification.ValidationResult getQualityAssuranceResult() { return qualityAssuranceResult; }
+        public boolean hasWarnings()                                         { return !warnings.isEmpty(); }
+        public boolean hasErrors()                                           { return !errors.isEmpty(); }
 
         public String getSummary() {
-            StringBuilder summary = new StringBuilder();
-            summary.append(" 合併結果摘要:\n");
-            summary.append(String.format("   狀態: %s\n", success ? " 成功" : " 失敗"));
-
+            StringBuilder sb = new StringBuilder();
+            sb.append(" 合併結果摘要:\n");
+            sb.append(String.format("   狀態: %s\n", success ? " 成功" : " 失敗"));
             if (statistics != null) {
-                summary.append(String.format("   總Scenario數: %d\n", statistics.getTotalScenarios()));
-                summary.append(String.format("   合併來源: %d個檔案\n", statistics.getSourceFileCount()));
+                sb.append(String.format("   總Scenario數: %d\n", statistics.getTotalScenarios()));
+                sb.append(String.format("   合併來源: %d個檔案\n", statistics.getSourceFileCount()));
             }
-
-            if (hasWarnings()) {
-                summary.append(String.format("   警告: %d個\n", warnings.size()));
-            }
-
-            if (hasErrors()) {
-                summary.append(String.format("   錯誤: %d個\n", errors.size()));
-            }
-
-            summary.append(String.format("   訊息: %s", message));
-
-            return summary.toString();
+            if (hasWarnings()) sb.append(String.format("   警告: %d個\n", warnings.size()));
+            if (hasErrors())   sb.append(String.format("   錯誤: %d個\n", errors.size()));
+            sb.append(String.format("   訊息: %s", message));
+            return sb.toString();
         }
 
         public static class Builder {
@@ -171,24 +149,24 @@ public class KarateMerger {
             private List<String> errors = new ArrayList<>();
             private MergeStatistics statistics;
             private KarateExecutor.ExecutionResult syntaxValidationResult;
-            private TestCaseVerification.AnalysisResult qualityAssuranceResult; //  更新類型
+            private TestCaseVerification.ValidationResult qualityAssuranceResult;
 
-            public Builder mergedContent(String content) { this.mergedContent = content; return this; }
-            public Builder success(boolean success) { this.success = success; return this; }
-            public Builder message(String message) { this.message = message; return this; }
-            public Builder addWarning(String warning) { this.warnings.add(warning); return this; }
-            public Builder addError(String error) { this.errors.add(error); return this; }
-            public Builder statistics(MergeStatistics stats) { this.statistics = stats; return this; }
-            public Builder syntaxValidationResult(KarateExecutor.ExecutionResult result) { this.syntaxValidationResult = result; return this; }
-            public Builder qualityAssuranceResult(TestCaseVerification.AnalysisResult result) { this.qualityAssuranceResult = result; return this; } //  更新類型
-
-            public MergeResult build() { return new MergeResult(this); }
+            public Builder mergedContent(String v)                               { mergedContent = v; return this; }
+            public Builder success(boolean v)                                    { success = v; return this; }
+            public Builder message(String v)                                     { message = v; return this; }
+            public Builder addWarning(String v)                                  { warnings.add(v); return this; }
+            public Builder addError(String v)                                    { errors.add(v); return this; }
+            public Builder statistics(MergeStatistics v)                         { statistics = v; return this; }
+            public Builder syntaxValidationResult(KarateExecutor.ExecutionResult v){ syntaxValidationResult = v; return this; }
+            public Builder qualityAssuranceResult(TestCaseVerification.ValidationResult v){ qualityAssuranceResult = v; return this; }
+            public MergeResult build()                                           { return new MergeResult(this); }
         }
     }
 
-    /**
-     * 合併統計資訊
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // MergeStatistics
+    // ════════════════════════════════════════════════════════════════════════
+
     public static class MergeStatistics {
         private final int sourceFileCount;
         private final int totalScenarios;
@@ -205,46 +183,40 @@ public class KarateMerger {
             this.scenariosBySource = scenariosBySource != null ? new HashMap<>(scenariosBySource) : new HashMap<>();
         }
 
-        // Getters
-        public int getSourceFileCount() { return sourceFileCount; }
-        public int getTotalScenarios() { return totalScenarios; }
-        public int getMergedBackgrounds() { return mergedBackgrounds; }
-        public int getDuplicatesSolved() { return duplicatesSolved; }
+        public int getSourceFileCount()               { return sourceFileCount; }
+        public int getTotalScenarios()                { return totalScenarios; }
+        public int getMergedBackgrounds()             { return mergedBackgrounds; }
+        public int getDuplicatesSolved()              { return duplicatesSolved; }
         public Map<String, Integer> getScenariosBySource() { return new HashMap<>(scenariosBySource); }
     }
 
-    /**
-     * 建構子
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // 建構子
+    // ════════════════════════════════════════════════════════════════════════
+
     public KarateMerger() {
         this.contentExtractor = new KarateContentExtractor();
         this.executor = new KarateExecutor();
-        this.verificationService = null; // 需要OpenAI模型時再初始化
+        this.verificationService = null;
         this.fileSaver = new KarateFileSaver();
     }
 
-    /**
-     * 建構子（含AI模型）
-     */
     @Autowired(required = false)
-    public KarateMerger(OpenAiChatModel chatModel) {
+    public KarateMerger(ChatModel chatModel) {
         this.contentExtractor = new KarateContentExtractor();
         this.executor = new KarateExecutor();
-        //  使用統一的 TestCaseVerification 服務
         this.verificationService = chatModel != null ? new TestCaseVerification(chatModel) : null;
         this.fileSaver = new KarateFileSaver();
     }
 
-    /**
-     * 🌟 主要合併方法 - 合併兩個Karate檔案
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // 主要合併方法
+    // ════════════════════════════════════════════════════════════════════════
+
     public MergeResult mergeKarateFiles(String firstFileContent, String secondFileContent) {
         return mergeKarateFiles(firstFileContent, secondFileContent, MergeConfig.defaultConfig());
     }
 
-    /**
-     * 🌟 主要合併方法 - 合併兩個Karate檔案（含配置）
-     */
     public MergeResult mergeKarateFiles(String firstFileContent, String secondFileContent, MergeConfig config) {
         System.out.println("\n" + "=".repeat(60));
         System.out.println(" 開始Karate檔案合併流程");
@@ -253,40 +225,27 @@ public class KarateMerger {
         MergeResult.Builder resultBuilder = new MergeResult.Builder();
 
         try {
-            // 1. 驗證輸入
-            if (!validateInputs(firstFileContent, secondFileContent, resultBuilder)) {
+            if (!validateInputs(firstFileContent, secondFileContent, resultBuilder))
                 return resultBuilder.build();
-            }
 
-            // 2. 提取兩個檔案的內容
             List<KarateFeatureInfo> features = extractFeatureInfo(firstFileContent, secondFileContent, resultBuilder);
-            if (features.isEmpty()) {
+            if (features.isEmpty())
                 return resultBuilder.message("無法提取有效的Karate Feature內容").build();
-            }
 
-            // 3. 執行合併
             String mergedContent = performMerge(features, config, resultBuilder);
-            if (mergedContent == null || mergedContent.trim().isEmpty()) {
+            if (mergedContent == null || mergedContent.trim().isEmpty())
                 return resultBuilder.message("合併過程產生空內容").build();
-            }
 
             resultBuilder.mergedContent(mergedContent);
 
-            // 4. 語法驗證（如果啟用）
-            if (config.isEnableSyntaxValidation()) {
+            if (config.isEnableSyntaxValidation())
                 performSyntaxValidation(mergedContent, resultBuilder);
-            }
 
-            // 5. 質量保證（如果啟用且有AI模型）
-            if (config.isEnableQualityCheck() && verificationService != null) {
+            if (config.isEnableQualityCheck() && verificationService != null)
                 performQualityAssurance(mergedContent, resultBuilder);
-            }
 
-            // 6. 生成統計資訊
             MergeStatistics statistics = generateStatistics(features, mergedContent);
             resultBuilder.statistics(statistics);
-
-            // 7. 最終結果
             resultBuilder.success(true);
             resultBuilder.message("成功合併2個Karate檔案，共" + statistics.getTotalScenarios() + "個Scenario");
 
@@ -303,453 +262,379 @@ public class KarateMerger {
         }
     }
 
-    /**
-     * 🌟 便利方法 - 從FileData合併
-     */
     public MergeResult mergeKarateFiles(FileData firstFile, FileData secondFile) {
         return mergeKarateFiles(firstFile.getContent(), secondFile.getContent());
     }
 
-    /**
-     * 🌟 便利方法 - 從FileData合併（含配置）
-     */
     public MergeResult mergeKarateFiles(FileData firstFile, FileData secondFile, MergeConfig config) {
         return mergeKarateFiles(firstFile.getContent(), secondFile.getContent(), config);
     }
 
-    /**
-     * 🌟 合併多個檔案（擴展功能）
-     */
     public MergeResult mergeMultipleKarateFiles(List<String> fileContents, MergeConfig config) {
-        if (fileContents.size() < 2) {
-            return new MergeResult.Builder()
-                    .success(false)
-                    .message("至少需要兩個檔案進行合併")
-                    .build();
-        }
+        if (fileContents.size() < 2)
+            return new MergeResult.Builder().success(false).message("至少需要兩個檔案進行合併").build();
 
-        // 逐步合併
         String currentMerged = fileContents.get(0);
         for (int i = 1; i < fileContents.size(); i++) {
-            MergeResult stepResult = mergeKarateFiles(currentMerged, fileContents.get(i), config);
-            if (!stepResult.isSuccess()) {
-                return stepResult;
-            }
-            currentMerged = stepResult.getMergedContent();
+            MergeResult step = mergeKarateFiles(currentMerged, fileContents.get(i), config);
+            if (!step.isSuccess()) return step;
+            currentMerged = step.getMergedContent();
         }
-
-        return new MergeResult.Builder()
-                .success(true)
-                .mergedContent(currentMerged)
-                .message("成功合併" + fileContents.size() + "個檔案")
-                .build();
+        return new MergeResult.Builder().success(true).mergedContent(currentMerged)
+                .message("成功合併" + fileContents.size() + "個檔案").build();
     }
 
-    // ==================== 私有方法 ====================
+    // ════════════════════════════════════════════════════════════════════════
+    // 私有方法
+    // ════════════════════════════════════════════════════════════════════════
 
-    /**
-     * 驗證輸入
-     */
-    private boolean validateInputs(String firstContent, String secondContent, MergeResult.Builder builder) {
-        if (firstContent == null || firstContent.trim().isEmpty()) {
-            builder.success(false).message("第一個檔案內容為空").addError("第一個檔案內容不能為空");
-            return false;
+    private boolean validateInputs(String first, String second, MergeResult.Builder b) {
+        if (first == null || first.trim().isEmpty()) {
+            b.success(false).message("第一個檔案內容為空").addError("第一個檔案內容不能為空"); return false;
         }
-
-        if (secondContent == null || secondContent.trim().isEmpty()) {
-            builder.success(false).message("第二個檔案內容為空").addError("第二個檔案內容不能為空");
-            return false;
+        if (second == null || second.trim().isEmpty()) {
+            b.success(false).message("第二個檔案內容為空").addError("第二個檔案內容不能為空"); return false;
         }
-
         return true;
     }
 
-    /**
-     * 提取Feature資訊
-     */
-    private List<KarateFeatureInfo> extractFeatureInfo(String firstContent, String secondContent,
-                                                       MergeResult.Builder builder) {
+    private List<KarateFeatureInfo> extractFeatureInfo(String first, String second, MergeResult.Builder b) {
         List<KarateFeatureInfo> features = new ArrayList<>();
 
-        // 提取第一個檔案
-        KarateContentExtractor.ExtractionResult firstResult = contentExtractor.extractKarateFeatures(firstContent);
-        if (firstResult.isSuccess()) {
-            for (KarateContentExtractor.KarateFeature feature : firstResult.getFeatures()) {
-                features.add(new KarateFeatureInfo(feature, "File1"));
-            }
-        } else {
-            builder.addError("第一個檔案提取失敗：" + firstResult.getMessage());
-        }
+        KarateContentExtractor.ExtractionResult r1 = contentExtractor.extractKarateFeatures(first);
+        if (r1.isSuccess())
+            r1.getFeatures().forEach(f -> features.add(new KarateFeatureInfo(f, "File1")));
+        else
+            b.addError("第一個檔案提取失敗：" + r1.getMessage());
 
-        // 提取第二個檔案
-        KarateContentExtractor.ExtractionResult secondResult = contentExtractor.extractKarateFeatures(secondContent);
-        if (secondResult.isSuccess()) {
-            for (KarateContentExtractor.KarateFeature feature : secondResult.getFeatures()) {
-                features.add(new KarateFeatureInfo(feature, "File2"));
-            }
-        } else {
-            builder.addError("第二個檔案提取失敗：" + secondResult.getMessage());
-        }
+        KarateContentExtractor.ExtractionResult r2 = contentExtractor.extractKarateFeatures(second);
+        if (r2.isSuccess())
+            r2.getFeatures().forEach(f -> features.add(new KarateFeatureInfo(f, "File2")));
+        else
+            b.addError("第二個檔案提取失敗：" + r2.getMessage());
 
-        // 合併警告
-        if (firstResult.hasWarnings()) {
-            firstResult.getWarnings().forEach(builder::addWarning);
-        }
-        if (secondResult.hasWarnings()) {
-            secondResult.getWarnings().forEach(builder::addWarning);
-        }
+        if (r1.hasWarnings()) r1.getWarnings().forEach(b::addWarning);
+        if (r2.hasWarnings()) r2.getWarnings().forEach(b::addWarning);
 
         return features;
     }
 
-    /**
-     * 執行合併
-     */
-    private String performMerge(List<KarateFeatureInfo> features, MergeConfig config, MergeResult.Builder builder) {
-        StringBuilder mergedContent = new StringBuilder();
+    private String performMerge(List<KarateFeatureInfo> features, MergeConfig config, MergeResult.Builder b) {
+        StringBuilder merged = new StringBuilder();
 
-        // 1. 建立Feature聲明
-        mergedContent.append("Feature: ").append(config.getMergedFeatureName()).append("\n");
-        if (config.getMergedFeatureDescription() != null && !config.getMergedFeatureDescription().trim().isEmpty()) {
-            mergedContent.append("  ").append(config.getMergedFeatureDescription()).append("\n");
+        // 保留第一個檔案的原始 Feature 開頭（Feature: 行 + 說明行）
+        if (!features.isEmpty()) {
+            String firstContent = features.get(0).getFeature().getContent();
+            String featureHeader = extractFeatureHeader(firstContent);
+            merged.append(featureHeader);
         }
-        mergedContent.append("\n");
+        merged.append("\n");
 
-        // 2. 合併Background（如果有）- 修正版本
+        // 只保留一個 Background（合併或取第一個）
         List<String> backgrounds = extractBackgrounds(features);
         if (!backgrounds.isEmpty()) {
             if (config.isMergeDuplicateBackgrounds()) {
-                String mergedBackground = mergeBackgrounds(backgrounds);
-                mergedContent.append(mergedBackground).append("\n");
+                merged.append(mergeBackgrounds(backgrounds)).append("\n");
             } else {
-                // 使用第一個Background
-                mergedContent.append(backgrounds.get(0)).append("\n");
-                if (backgrounds.size() > 1) {
-                    builder.addWarning("檢測到多個Background，僅使用第一個");
-                }
+                merged.append(backgrounds.get(0)).append("\n");
+                if (backgrounds.size() > 1) b.addWarning("檢測到多個Background，僅使用第一個");
             }
         }
 
-        // 3. 合併Scenarios
-        List<String> scenarios = extractAndProcessScenarios(features, config, builder);
-        for (String scenario : scenarios) {
-            mergedContent.append(scenario).append("\n");
-        }
-
-        return mergedContent.toString();
-    }
-
-    /**
-     * 提取Backgrounds - 保守版本（只提取真正屬於Background的內容）
-     */
-    private List<String> extractBackgrounds(List<KarateFeatureInfo> features) {
-        List<String> backgrounds = new ArrayList<>();
-
-        for (KarateFeatureInfo feature : features) {
-            String content = feature.getFeature().getContent();
-
-            // 找到Background開始位置
-            Pattern backgroundStart = Pattern.compile("^Background:\\s*$", Pattern.MULTILINE);
-            Matcher startMatcher = backgroundStart.matcher(content);
-
-            if (startMatcher.find()) {
-                int backgroundStartPos = startMatcher.end();
-                String afterBackground = content.substring(backgroundStartPos);
-
-                // 逐行分析，只保留真正屬於Background的內容
-                StringBuilder validBackgroundContent = new StringBuilder();
-                String[] lines = afterBackground.split("\n");
-
-                for (String line : lines) {
-                    String trimmedLine = line.trim();
-
-                    // 遇到Scenario就停止
-                    if (trimmedLine.matches("^Scenario\\s*:.*") ||
-                            trimmedLine.matches("^#\\s*\\d+\\..*") ||
-                            trimmedLine.matches("^#\\s*Scenario\\s*\\d+.*")) {
-                        break;
-                    }
-
-                    // 排除明顯屬於Scenario邏輯的行
-                    if (trimmedLine.contains("response.") ||
-                            trimmedLine.contains("status ==") ||
-                            trimmedLine.contains("method get") ||
-                            trimmedLine.contains("method post") ||
-                            trimmedLine.matches(".*When method.*") ||
-                            trimmedLine.matches(".*Then status.*") ||
-                            trimmedLine.matches(".*Given path.*")) {
-                        continue; // 跳過這些行
-                    }
-
-                    // 包含有效的Background內容
-                    if (!trimmedLine.isEmpty()) {
-                        // 只保留變數定義、配置和其他Background應有的內容
-                        if (trimmedLine.startsWith("*") ||
-                                trimmedLine.startsWith("#") ||
-                                trimmedLine.matches("^(url|def|configure|header).*")) {
-                            validBackgroundContent.append(line).append("\n");
-                        }
-                    } else {
-                        // 保留空行（但限制連續空行）
-                        if (validBackgroundContent.length() > 0 &&
-                                !validBackgroundContent.toString().endsWith("\n\n")) {
-                            validBackgroundContent.append("\n");
-                        }
-                    }
-                }
-
-                if (validBackgroundContent.length() > 0) {
-                    String backgroundStr = "Background:\n" + validBackgroundContent.toString().trim() + "\n";
-                    backgrounds.add(backgroundStr);
-                }
-            }
-        }
-
-        return backgrounds;
-    }
-
-    /**
-     * 合併Backgrounds - 修正版本（只修正這個方法）
-     */
-    private String mergeBackgrounds(List<String> backgrounds) {
-        if (backgrounds.isEmpty()) return "";
-        if (backgrounds.size() == 1) return backgrounds.get(0);
-
-        StringBuilder merged = new StringBuilder();
-        merged.append("Background:\n");
-
-        // 用於儲存變數定義和步驟
-        Set<String> uniqueVariables = new LinkedHashSet<>();
-        Set<String> uniqueSteps = new LinkedHashSet<>();
-
-        for (String background : backgrounds) {
-            String[] lines = background.split("\n");
-
-            for (String line : lines) {
-                line = line.trim();
-                if (line.isEmpty() || line.equals("Background:")) continue;
-
-                // 檢查是否為變數定義
-                if (line.matches("^\\*\\s+def\\s+.*") ||
-                        line.matches("^\\*\\s+url\\s+.*") ||
-                        line.matches("^\\*\\s+configure\\s+.*") ||
-                        line.matches("^\\*\\s+header\\s+.*")) {
-                    uniqueVariables.add("  " + line);
-                }
-                // 檢查是否為Given/When/Then/And/But步驟
-                else if (line.matches("^(Given|When|Then|And|But)\\s+.*")) {
-                    uniqueSteps.add("  " + line);
-                }
-                // 其他以*開頭的Karate語句
-                else if (line.startsWith("*")) {
-                    uniqueVariables.add("  " + line);
-                }
-            }
-        }
-
-        // 先添加變數定義
-        for (String variable : uniqueVariables) {
-            merged.append(variable).append("\n");
-        }
-
-        // 如果有變數定義和步驟，中間加個空行
-        if (!uniqueVariables.isEmpty() && !uniqueSteps.isEmpty()) {
-            merged.append("\n");
-        }
-
-        // 再添加步驟
-        for (String step : uniqueSteps) {
-            merged.append(step).append("\n");
-        }
-
+        List<String> rawScenarios = extractScenarios(features);
+        List<String> finalScenarios = deduplicateScenarioNames(rawScenarios, b);
+        finalScenarios.forEach(s -> merged.append(s).append("\n\n"));
         return merged.toString();
     }
 
     /**
-     * 提取並處理Scenarios
+     * ✅ 新增：合併後若多個 Scenario / Scenario Outline 共用同一個標題
+     *    （例如多個檔案都用了 "auto-generated - positive" 這種通用命名），
+     *    幫第 2 個以後的標題自動加上編號尾碼（如 " (2)"、" (3)"）。
+     *
+     *    這是防呆機制：不管「依標題文字判斷重複而誤刪」的問題實際發生在
+     *    這個檔案、還是後續其他驗證/報表工具裡，只要合併輸出的標題本身
+     *    保證互不相同，就不會再被任何依賴標題比對的邏輯誤判成重複案例。
      */
-    private List<String> extractAndProcessScenarios(List<KarateFeatureInfo> features, MergeConfig config,
-                                                    MergeResult.Builder builder) {
-        List<String> scenarios = new ArrayList<>();
-        int scenarioCounter = 1;
+    private List<String> deduplicateScenarioNames(List<String> scenarios, MergeResult.Builder b) {
+        Map<String, Integer> nameCount = new LinkedHashMap<>();
+        List<String> renamedLog = new ArrayList<>();
+        List<String> result = new ArrayList<>();
 
-        for (KarateFeatureInfo featureInfo : features) {
-            String content = featureInfo.getFeature().getContent();
+        // 只比對「Scenario:」或「Scenario Outline:」標題那一行，
+        // 保留原本的縮排與關鍵字，只改標題文字本身。
+        Pattern titleLine = Pattern.compile("^(\\s*)(Scenario(?:\\s+Outline)?:)\\s*(.*)$");
 
-            // 提取Scenarios
-            Pattern scenarioPattern = Pattern.compile("(Scenario(?:\\s+Outline)?:[^\\n]*\\n(?:(?!Scenario)[^\\n]*\\n)*)",
-                    Pattern.MULTILINE | Pattern.DOTALL);
-            Matcher matcher = scenarioPattern.matcher(content);
+        for (String scenario : scenarios) {
+            String[] lines = scenario.split("\n", -1);
+            for (int i = 0; i < lines.length; i++) {
+                Matcher m = titleLine.matcher(lines[i]);
+                if (m.matches()) {
+                    String indent  = m.group(1);
+                    String keyword = m.group(2);
+                    String name    = m.group(3).trim();
 
-            while (matcher.find()) {
-                String scenario = matcher.group(1).trim();
-
-                // 處理Scenario名稱
-                scenario = processScenarioName(scenario, featureInfo.getSource(), scenarioCounter, config);
-
-                scenarios.add(scenario);
-                scenarioCounter++;
+                    int count = nameCount.merge(name, 1, Integer::sum);
+                    if (count > 1) {
+                        String newName = name + " (" + count + ")";
+                        lines[i] = indent + keyword + " " + newName;
+                        renamedLog.add("「" + name + "」→「" + newName + "」");
+                    }
+                    break; // 一個 Scenario 區塊只有一個標題行，找到就停止往下找
+                }
             }
+            result.add(String.join("\n", lines));
         }
 
+        if (!renamedLog.isEmpty() && b != null) {
+            b.addWarning("偵測到 " + renamedLog.size() +
+                    " 個重複的 Scenario 標題，已自動加上編號避免被誤判為重複案例：" +
+                    String.join("、", renamedLog));
+        }
+
+        return result;
+    }
+
+    /**
+     * 從原始內容中提取 Feature: 開頭行（含緊接的說明文字，但不含 Background/Scenario）
+     */
+    private String extractFeatureHeader(String content) {
+        StringBuilder header = new StringBuilder();
+        String[] lines = content.split("\n", -1);
+        for (String line : lines) {
+            String trimmed = line.trim();
+            // 遇到 Background 或 Scenario 就停止
+            if (trimmed.startsWith("Background:") ||
+                    trimmed.startsWith("Scenario:") ||
+                    trimmed.startsWith("Scenario Outline:") ||
+                    trimmed.startsWith("@")) {
+                break;
+            }
+            header.append(line).append("\n");
+        }
+        return header.toString().stripTrailing();
+    }
+
+    private List<String> extractBackgrounds(List<KarateFeatureInfo> features) {
+        List<String> backgrounds = new ArrayList<>();
+        for (KarateFeatureInfo feature : features) {
+            String content = feature.getFeature().getContent();
+            String[] lines = content.split("\n", -1);
+            boolean inBackground = false;
+            StringBuilder bg = new StringBuilder();
+
+            for (String line : lines) {
+                String trimmed = line.trim();
+
+                if (!inBackground) {
+                    if (trimmed.equals("Background:") || trimmed.startsWith("Background:")) {
+                        inBackground = true;
+                        bg = new StringBuilder();
+                        // 不把 "Background:" 本身加進去，由 mergeBackgrounds 統一加
+                    }
+                } else {
+                    // 遇到 Scenario、tag 或另一個 Background 就停止
+                    if (trimmed.startsWith("Scenario:") ||
+                            trimmed.startsWith("Scenario Outline:") ||
+                            trimmed.startsWith("@") ||
+                            trimmed.startsWith("Background:")) {
+                        break;
+                    }
+                    bg.append(line).append("\n");
+                }
+            }
+
+            if (inBackground && bg.length() > 0) {
+                String bgContent = bg.toString().stripTrailing();
+                if (!bgContent.isBlank()) {
+                    backgrounds.add("Background:\n" + bgContent + "\n");
+                }
+            }
+        }
+        return backgrounds;
+    }
+
+    private String mergeBackgrounds(List<String> backgrounds) {
+        if (backgrounds.isEmpty()) return "";
+        if (backgrounds.size() == 1) return backgrounds.get(0);
+
+        StringBuilder merged = new StringBuilder("Background:\n");
+        List<String> variables = new ArrayList<>(), steps = new ArrayList<>();
+
+        for (String bg : backgrounds) {
+            for (String line : bg.split("\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || t.equals("Background:")) continue;
+                if (t.matches("^(Given|When|Then|And|But)\\s+.*")) steps.add("  " + line);
+                else variables.add("  " + line);
+            }
+        }
+        variables.forEach(v -> merged.append(v).append("\n"));
+        if (!variables.isEmpty() && !steps.isEmpty()) merged.append("\n");
+        steps.forEach(s -> merged.append(s).append("\n"));
+        return merged.toString();
+    }
+
+    /**
+     * 直接從各 feature 逐行切割 Scenario，完全不修改腳本內容。
+     * 每個 Scenario 包含其上方緊接的 tag 行（@tag）。
+     */
+    private List<String> extractScenarios(List<KarateFeatureInfo> features) {
+        List<String> scenarios = new ArrayList<>();
+        for (KarateFeatureInfo fi : features) {
+            String content = fi.getFeature().getContent();
+            String[] lines = content.split("\n", -1);
+
+            boolean inScenario = false;
+            boolean pastBackground = false;
+            StringBuilder current = new StringBuilder();
+            List<String> pendingTags = new ArrayList<>();
+
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                String trimmed = line.trim();
+
+                // 跳過 Feature 開頭與 Background 區塊
+                if (trimmed.startsWith("Feature:") || trimmed.startsWith("Background:")) {
+                    if (inScenario) {
+                        String built = current.toString().stripTrailing();
+                        if (!built.isBlank()) scenarios.add(built);
+                        current = new StringBuilder();
+                        inScenario = false;
+                    }
+                    pastBackground = trimmed.startsWith("Background:");
+                    pendingTags.clear();
+                    continue;
+                }
+
+                // 如果還在 Background 內容裡，跳過（直到遇到 Scenario 或 @tag）
+                if (pastBackground) {
+                    if (trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:") || trimmed.startsWith("@")) {
+                        pastBackground = false;
+                        // 繼續往下處理這行，不 continue
+                    } else {
+                        continue;
+                    }
+                }
+
+                // 遇到新 Scenario：先儲存前一個（原樣，不 strip 內部空行）
+                if (trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:")) {
+                    if (inScenario) {
+                        String built = current.toString().stripTrailing();
+                        if (!built.isBlank()) scenarios.add(built);
+                        current = new StringBuilder();
+                    }
+                    inScenario = true;
+                    // 把 pending tags 加在前面
+                    for (String tag : pendingTags) current.append(tag).append("\n");
+                    pendingTags.clear();
+                    current.append(line).append("\n");
+                    continue;
+                }
+
+                // tag 行：暫存，等確認是否屬於下一個 Scenario
+                if (trimmed.startsWith("@")) {
+                    if (inScenario) {
+                        String built = current.toString().stripTrailing();
+                        if (!built.isBlank()) scenarios.add(built);
+                        current = new StringBuilder();
+                        inScenario = false;
+                    }
+                    pendingTags.add(line);
+                    continue;
+                }
+
+                // 非 Scenario 區段的行（Feature 說明等）跳過
+                if (!inScenario) {
+                    if (!trimmed.isEmpty()) pendingTags.clear();
+                    continue;
+                }
+
+                // Scenario 內容行：原樣保留（含空行）
+                current.append(line).append("\n");
+            }
+
+            // 收尾：儲存最後一個 Scenario
+            if (inScenario) {
+                String built = current.toString().stripTrailing();
+                if (!built.isBlank()) scenarios.add(built);
+            }
+        }
         return scenarios;
     }
 
-    /**
-     * 處理Scenario名稱
-     */
-    private String processScenarioName(String scenario, String source, int counter, MergeConfig config) {
-        Pattern namePattern = Pattern.compile("(Scenario(?:\\s+Outline)?):\\s*(.*)");
-        Matcher matcher = namePattern.matcher(scenario);
-
-        if (matcher.find()) {
-            String scenarioType = matcher.group(1);
-            String originalName = matcher.group(2).trim();
-
-            String newName;
-            switch (config.getScenarioNamingStrategy()) {
-                case KEEP_ORIGINAL:
-                    newName = originalName;
-                    break;
-                case KEEP_ORIGINAL_WITH_PREFIX:
-                    newName = source + "_" + originalName;
-                    break;
-                case RENUMBER_SEQUENTIALLY:
-                    newName = String.format("Scenario_%03d", counter);
-                    break;
-                case COMBINE_WITH_SOURCE_INFO:
-                    newName = originalName + "_from_" + source;
-                    break;
-                default:
-                    newName = originalName;
-            }
-
-            if (config.isEnableScenarioRenumbering()) {
-                newName = String.format("#%03d - %s", counter, newName);
-            }
-
-            return scenario.replaceFirst("(Scenario(?:\\s+Outline)?):\\s*.*", scenarioType + ": " + newName);
-        }
-
-        return scenario;
-    }
-
-    /**
-     * 執行語法驗證
-     */
-    private void performSyntaxValidation(String mergedContent, MergeResult.Builder builder) {
+    private void performSyntaxValidation(String mergedContent, MergeResult.Builder b) {
         System.out.println(" 執行語法驗證...");
-
-        KarateExecutor.ExecutionResult validationResult = executor.validateSyntax(mergedContent, "merged_feature");
-        builder.syntaxValidationResult(validationResult);
-
-        if (!validationResult.isSyntaxValid()) {
-            builder.addError("語法驗證失敗");
-            validationResult.getSyntaxErrors().forEach(builder::addError);
+        KarateExecutor.ExecutionResult r = executor.validateSyntax(mergedContent, "merged_feature");
+        b.syntaxValidationResult(r);
+        if (!r.isSyntaxValid()) {
+            b.addError("語法驗證失敗");
+            r.getSyntaxErrors().forEach(b::addError);
         }
-
-        if (validationResult.hasWarnings()) {
-            validationResult.getWarnings().forEach(builder::addWarning);
-        }
-
-        System.out.println(validationResult.getSummary());
+        if (r.hasWarnings()) r.getWarnings().forEach(b::addWarning);
+        System.out.println(r.getSummary());
     }
 
     /**
-     *  執行質量保證（更新為使用 TestCaseVerification）
+     * 使用 performPhase1Validation()（DRY_RUN 語法驗證）取代原本不存在的 performStaticAnalysis()
+     * ValidationResult.isSuccess()   取代 AnalysisResult.isSuccess()
+     * ValidationResult.getScenarioErrors() 取代 AnalysisResult.getScenarioErrors().stream().map(e -> e.getScenarioName() + ": " + e.getErrorMessage()).collect(java.util.stream.Collectors.toList())
      */
-    private void performQualityAssurance(String mergedContent, MergeResult.Builder builder) {
+    private void performQualityAssurance(String mergedContent, MergeResult.Builder b) {
         System.out.println(" 執行質量保證檢查...");
-
         try {
-            //  使用統一的驗證服務進行靜態分析
-            TestCaseVerification.AnalysisResult analysisResult =
-                    verificationService.performStaticAnalysis(mergedContent, new ArrayList<>(), null);
+            TestCaseVerification.ValidationResult result =
+                    verificationService.performPhase1Validation(mergedContent);
 
-            builder.qualityAssuranceResult(analysisResult);
+            b.qualityAssuranceResult(result);
 
-            if (!analysisResult.isCompliant()) {
-                builder.addWarning("質量保證檢查發現問題");
-                analysisResult.getFailedItems().forEach(item -> builder.addWarning("QA: " + item));
+            if (!result.isSuccess()) {
+                b.addWarning("質量保證檢查發現問題");
+                result.getScenarioErrors().forEach(e ->
+                        b.addWarning("QA: " + e.getScenarioName() + ": " + e.getErrorMessage()));
             }
-
             System.out.println(" 質量保證檢查完成");
-
         } catch (Exception e) {
-            builder.addWarning("質量保證檢查失敗：" + e.getMessage());
+            b.addWarning("質量保證檢查失敗：" + e.getMessage());
         }
     }
 
-    /**
-     * 生成統計資訊
-     */
     private MergeStatistics generateStatistics(List<KarateFeatureInfo> features, String mergedContent) {
-        Map<String, Integer> scenariosBySource = new HashMap<>();
-
-        for (KarateFeatureInfo feature : features) {
-            String source = feature.getSource();
-            int scenarioCount = feature.getFeature().getScenarioCount();
-            scenariosBySource.put(source, scenariosBySource.getOrDefault(source, 0) + scenarioCount);
-        }
-
-        int totalScenarios = scenariosBySource.values().stream().mapToInt(Integer::intValue).sum();
-
-        return new MergeStatistics(
-                features.size(),
-                totalScenarios,
-                0, // merged backgrounds (可以實現更詳細的統計)
-                0, // duplicates solved
-                scenariosBySource
-        );
+        Map<String, Integer> bySource = new HashMap<>();
+        for (KarateFeatureInfo fi : features)
+            bySource.merge(fi.getSource(), fi.getFeature().getScenarioCount(), Integer::sum);
+        int total = bySource.values().stream().mapToInt(Integer::intValue).sum();
+        return new MergeStatistics(features.size(), total, 0, 0, bySource);
     }
 
-    // ==================== 輔助類 ====================
+    // ════════════════════════════════════════════════════════════════════════
+    // 輔助類
+    // ════════════════════════════════════════════════════════════════════════
 
-    /**
-     * Feature資訊封裝類
-     */
     private static class KarateFeatureInfo {
         private final KarateContentExtractor.KarateFeature feature;
         private final String source;
-
-        public KarateFeatureInfo(KarateContentExtractor.KarateFeature feature, String source) {
-            this.feature = feature;
-            this.source = source;
-        }
-
-        public KarateContentExtractor.KarateFeature getFeature() { return feature; }
-        public String getSource() { return source; }
+        KarateFeatureInfo(KarateContentExtractor.KarateFeature f, String s) { feature=f; source=s; }
+        KarateContentExtractor.KarateFeature getFeature() { return feature; }
+        String getSource() { return source; }
     }
 
-    // ==================== 公用便利方法 ====================
+    // ════════════════════════════════════════════════════════════════════════
+    // 公用便利方法
+    // ════════════════════════════════════════════════════════════════════════
 
-    /**
-     * 快速合併（無額外驗證）
-     */
-    public MergeResult quickMerge(String firstContent, String secondContent) {
-        return mergeKarateFiles(firstContent, secondContent, MergeConfig.quickMerge());
+    public MergeResult quickMerge(String first, String second) {
+        return mergeKarateFiles(first, second, MergeConfig.quickMerge());
     }
 
-    /**
-     * 檢查合併器是否就緒
-     */
-    public boolean isReady() {
-        return contentExtractor != null && executor != null;
-    }
+    public boolean isReady() { return contentExtractor != null && executor != null; }
 
-    /**
-     *  取得服務資訊（更新為使用 TestCaseVerification）
-     */
     public String getServiceInfo() {
-        StringBuilder info = new StringBuilder();
-        info.append(" Karate檔案合併服務資訊\n");
-        info.append("=".repeat(40)).append("\n");
-        info.append("內容提取器: ").append(contentExtractor != null ? " 可用" : " 不可用").append("\n");
-        info.append("執行器: ").append(executor != null ? " 可用" : " 不可用").append("\n");
-        info.append("驗證服務: ").append(verificationService != null ? " 可用" : " 不可用").append("\n"); //  更新說明
-        info.append("檔案保存器: ").append(fileSaver != null ? " 可用" : " 不可用").append("\n");
-        info.append("整體狀態: ").append(isReady() ? " 就緒" : " 未就緒").append("\n");
-
-        return info.toString();
+        return " Karate檔案合併服務\n" + "=".repeat(40) + "\n" +
+                "內容提取器: " + (contentExtractor != null ? "✅" : "❌") + "\n" +
+                "執行器: "     + (executor != null ? "✅" : "❌") + "\n" +
+                "驗證服務: "   + (verificationService != null ? "✅" : "❌") + "\n" +
+                "檔案保存器: " + (fileSaver != null ? "✅" : "❌") + "\n" +
+                "整體狀態: "   + (isReady() ? "✅ 就緒" : "❌ 未就緒") + "\n";
     }
 }

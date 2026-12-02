@@ -3,7 +3,8 @@ package SwaggerEditor;
 import FileChooser.MultiFileChooser.FileData;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.openai.OpenAiChatModel;
+//import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -28,10 +29,10 @@ import java.util.List;
 public class EditorGPT {
 
     @Autowired(required = false)
-    private OpenAiChatModel chatModel;
+    private ChatModel chatModel;
 
     private final SwaggerMerger swaggerMerger = SwaggerEditor.SwaggerMerger.create(true);
-    private static final String OUTPUT_DIRECTORY = "output/swagger";
+    private static final String OUTPUT_DIRECTORY = "output/swagger/repaired";
 
     //  自定義 Prompt 分隔符
     private static final String CUSTOM_PROMPT_SEPARATOR = "=".repeat(80);
@@ -39,25 +40,39 @@ public class EditorGPT {
     // 預設的分析 Prompt
     private static final String DEFAULT_PROMPT = """
             請執行以下步驟：
-            1. 分析文件格式，是否符合swagger規範
-            2. 解析文件內容，統計有多少個 API 操作 (operation)。
-            3. 回應 API 操作的總數，並自動進行完整分析。
+            1. 分析文件格式，是否符合 Swagger/OpenAPI 規範
+            2. 解析文件內容，統計有多少個 API 操作 (operation)
+            3. 回應 API 操作的總數，並列出每個操作的 method 和 path
             """;
 
-    // 完整分析 Prompt
+    // 修正與補強 Prompt
     private static final String ANALYSIS_PROMPT = """
-            就剛剛的swagger文件進行以下步驟分析
-            1.依序分析有多少操作
-            2.每個操作中若有"parameters"項則根據各項內容以等價劃分(Equivalence partition)的方式生成預設資料(default data)包含
-                valid的中間值
-                valid的最大值(接近邊界值)
-                valid的最小值(接近邊界值)
-                大於最大值invalid(遠離邊界值)
-                小於最小值invalid(遠離邊界值)
-                不符合輸入規範的invalid
-            3.若操作中"type"為"integer"則給定值的範圍後寫入"parameters"項
-            4.將預設資料以enum的陣列儲存後寫入"parameters"中
-            5.列出更新部分的完整swagger文件(因為json不支援註解，不用特別標註)
+            針對剛才的 Swagger 文件，依序對每個 API 操作進行以下修正與補強，
+            然後輸出修正後的完整 Swagger 文件：
+
+            1. 修正與補充 enum 值：
+               - 若 parameter 或 property 語意上明顯是有限集合（如狀態、類型、角色），
+                 但缺少 enum，請根據 description 或命名推斷並補上合理的 enum 陣列
+               - 若已有 enum 但值有明顯錯誤（拼錯、格式不一致），請修正
+
+            2. 補充 example 值：
+               - 為每個 parameter 和 requestBody schema property 補上 example
+               - example 必須符合該欄位的 type、format、enum 約束，且是真實合理的值
+               - 已有合理 example 的不修改
+
+            3. 補充缺少的 description：
+               - 若 parameter 或 property 缺少 description，根據命名和 type 補上簡短說明
+               - 已有 description 的不修改
+
+            4. 不做以下事情：
+               - 不做等價劃分，不生成邊界值或 valid/invalid 測試資料
+               - 不新增或刪除 endpoint
+               - 不修改 path、method、response schema 結構
+
+            輸出要求：
+            - 輸出完整修正後的 Swagger（JSON 或 YAML，與原始格式相同）
+            - 以 ```json 或 ```yaml 包裹
+            - 只輸出 Swagger 本體，不要任何說明文字
             """;
 
     /**
@@ -428,7 +443,7 @@ public class EditorGPT {
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
 
         //  根據是否使用自定義 prompt 調整檔案名
-        String prefix = hasCustomPrompt ? "enhanced_custom_" : "enhanced_";
+        String prefix = hasCustomPrompt ? "repaired_custom_" : "repaired_";
         String newFileName = prefix + nameWithoutExtension + "_" + timestamp + "_" + fileIndex + fileExtension;
 
         Path outputPath = Paths.get(OUTPUT_DIRECTORY, newFileName);
@@ -489,7 +504,7 @@ public class EditorGPT {
         try {
             List<Path> oldFiles = Files.walk(outputDir)
                     .filter(Files::isRegularFile)
-                    .filter(path -> path.toString().contains("enhanced_"))
+                    .filter(path -> path.toString().contains("repaired_"))
                     .collect(java.util.stream.Collectors.toList());
 
             for (Path file : oldFiles) {
@@ -519,7 +534,7 @@ public class EditorGPT {
 
         List<Path> enhancedFiles = Files.walk(outputDir)
                 .filter(Files::isRegularFile)
-                .filter(path -> path.getFileName().toString().startsWith("enhanced_"))
+                .filter(path -> path.getFileName().toString().startsWith("repaired_"))
                 .sorted((p1, p2) -> {
                     try {
                         return Files.getLastModifiedTime(p2).compareTo(Files.getLastModifiedTime(p1));

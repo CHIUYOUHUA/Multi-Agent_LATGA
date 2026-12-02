@@ -13,81 +13,75 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * Simplified Karate 檔案保存器
- * 專注於保存功能，依賴 KarateContentExtractor 進行內容提取和處理
- * 避免功能重複，保持職責分離
+ * Karate 檔案保存器 v2.2
  *
- * @version 2.0 - Updated to use unified TestCaseVerification
+ * v2.2 修正：對應 TestCaseVerification v3.0 的實際 inner class API
+ *
+ * TestCaseVerification 實際存在的 inner class：
+ *   - ValidationResult          → isSuccess(), getErrorReport(), getScenarioErrors()
+ *   - ComprehensiveVerificationResult → isAllTestsPassed(), getSummaryReport(), getIssues()
+ *   - ExecutionValidationResult → isSuccess(), getErrorReport(), getExecutionResult()
+ *
+ * 已移除（不存在）：
+ *   - QualityAssuranceResult         → 刪除對應方法
+ *   - EnhancedQualityAssuranceResult → 刪除對應方法
+ *   - ComprehensiveVerificationResult.getOriginalContent()  → 不存在
+ *   - ComprehensiveVerificationResult.isOverallSuccess()    → 改用 isAllTestsPassed()
  */
 public class KarateFileSaver {
 
-    /**
-     * 保存配置類
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // 配置類
+    // ════════════════════════════════════════════════════════════════════════
+
     public static class SaveConfig {
-        private String outputDirectory ;
-        private boolean useTimestamp;
-        private String timestampFormat;
-        private boolean createSubDirectory;
-        private String subDirectoryName;
-        private FileNamingStrategy namingStrategy;
+        private String outputDirectory = "output/karate";
+        private boolean useTimestamp = true;
+        private String timestampFormat = "yyyyMMdd_HHmmss";
+        private boolean createSubDirectory = false;
+        private String subDirectoryName = "karate-tests";
+        private FileNamingStrategy namingStrategy = FileNamingStrategy.FEATURE_NAME_WITH_TIMESTAMP;
 
-        public SaveConfig() {
-            this.outputDirectory = "output/karate";
-            this.useTimestamp = true;
-            this.timestampFormat = "yyyyMMdd_HHmmss";
-            this.createSubDirectory = false;
-            this.subDirectoryName = "karate-tests";
-            this.namingStrategy = FileNamingStrategy.FEATURE_NAME_WITH_TIMESTAMP;
-        }
-
-        // Getters and Setters
-        public String getOutputDirectory() { return outputDirectory; }
-        public void setOutputDirectory(String outputDirectory) { this.outputDirectory = outputDirectory; }
-
-        public boolean isUseTimestamp() { return useTimestamp; }
-        public void setUseTimestamp(boolean useTimestamp) { this.useTimestamp = useTimestamp; }
-
-        public String getTimestampFormat() { return timestampFormat; }
-        public void setTimestampFormat(String timestampFormat) { this.timestampFormat = timestampFormat; }
-
-        public boolean isCreateSubDirectory() { return createSubDirectory; }
-        public void setCreateSubDirectory(boolean createSubDirectory) { this.createSubDirectory = createSubDirectory; }
-
-        public String getSubDirectoryName() { return subDirectoryName; }
-        public void setSubDirectoryName(String subDirectoryName) { this.subDirectoryName = subDirectoryName; }
-
-        public FileNamingStrategy getNamingStrategy() { return namingStrategy; }
-        public void setNamingStrategy(FileNamingStrategy namingStrategy) { this.namingStrategy = namingStrategy; }
+        public String getOutputDirectory()                  { return outputDirectory; }
+        public void setOutputDirectory(String v)            { this.outputDirectory = v; }
+        public boolean isUseTimestamp()                     { return useTimestamp; }
+        public void setUseTimestamp(boolean v)              { this.useTimestamp = v; }
+        public String getTimestampFormat()                  { return timestampFormat; }
+        public void setTimestampFormat(String v)            { this.timestampFormat = v; }
+        public boolean isCreateSubDirectory()               { return createSubDirectory; }
+        public void setCreateSubDirectory(boolean v)        { this.createSubDirectory = v; }
+        public String getSubDirectoryName()                 { return subDirectoryName; }
+        public void setSubDirectoryName(String v)           { this.subDirectoryName = v; }
+        public FileNamingStrategy getNamingStrategy()       { return namingStrategy; }
+        public void setNamingStrategy(FileNamingStrategy v) { this.namingStrategy = v; }
     }
 
-    /**
-     * 檔名命名策略
-     */
     public enum FileNamingStrategy {
-        FEATURE_NAME_ONLY,           // MyFeature.feature
-        FEATURE_NAME_WITH_TIMESTAMP, // MyFeature_20241204_143022.feature
-        TIMESTAMP_ONLY,              // 20241204_143022.feature
-        NUMBERED_SEQUENCE,           // Test_001.feature, Test_002.feature
-        CUSTOM                       // 自定義格式
+        FEATURE_NAME_ONLY,
+        FEATURE_NAME_WITH_TIMESTAMP,
+        TIMESTAMP_ONLY,
+        NUMBERED_SEQUENCE,
+        CUSTOM
     }
 
-    /**
-     * 保存結果封裝類
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // 結果類
+    // ════════════════════════════════════════════════════════════════════════
+
     public static class SaveResult {
         private final List<SavedFile> savedFiles;
         private final boolean success;
         private final String message;
         private final int successCount;
         private final int failureCount;
-        private final List<String> extractorWarnings; //  來自提取器的警告
+        private final List<String> extractorWarnings;
 
         public SaveResult(List<SavedFile> savedFiles, boolean success, String message) {
             this(savedFiles, success, message, new ArrayList<>());
         }
 
-        public SaveResult(List<SavedFile> savedFiles, boolean success, String message, List<String> extractorWarnings) {
+        public SaveResult(List<SavedFile> savedFiles, boolean success, String message,
+                          List<String> extractorWarnings) {
             this.savedFiles = savedFiles != null ? savedFiles : new ArrayList<>();
             this.success = success;
             this.message = message;
@@ -96,27 +90,25 @@ public class KarateFileSaver {
             this.failureCount = this.savedFiles.size() - this.successCount;
         }
 
-        public List<SavedFile> getSavedFiles() { return savedFiles; }
-        public boolean isSuccess() { return success; }
-        public String getMessage() { return message; }
-        public int getSuccessCount() { return successCount; }
-        public int getFailureCount() { return failureCount; }
-        public List<String> getExtractorWarnings() { return extractorWarnings; } // 
-        public boolean hasWarnings() { return !extractorWarnings.isEmpty(); } // 
+        public List<SavedFile> getSavedFiles()     { return savedFiles; }
+        public boolean isSuccess()                 { return success; }
+        public String getMessage()                 { return message; }
+        public int getSuccessCount()               { return successCount; }
+        public int getFailureCount()               { return failureCount; }
+        public List<String> getExtractorWarnings() { return extractorWarnings; }
+        public boolean hasWarnings()               { return !extractorWarnings.isEmpty(); }
     }
 
-    /**
-     * 保存的檔案信息
-     */
     public static class SavedFile {
         private final String fileName;
         private final String fullPath;
         private final boolean success;
         private final String errorMessage;
         private final long fileSize;
-        private final boolean wasContentCleaned; // 來自提取器的清理狀態
+        private final boolean wasContentCleaned;
 
-        public SavedFile(String fileName, String fullPath, boolean success, String errorMessage, long fileSize, boolean wasContentCleaned) {
+        public SavedFile(String fileName, String fullPath, boolean success,
+                         String errorMessage, long fileSize, boolean wasContentCleaned) {
             this.fileName = fileName;
             this.fullPath = fullPath;
             this.success = success;
@@ -125,357 +117,302 @@ public class KarateFileSaver {
             this.wasContentCleaned = wasContentCleaned;
         }
 
-        public String getFileName() { return fileName; }
-        public String getFullPath() { return fullPath; }
-        public boolean isSuccess() { return success; }
-        public String getErrorMessage() { return errorMessage; }
-        public long getFileSize() { return fileSize; }
+        public String getFileName()        { return fileName; }
+        public String getFullPath()        { return fullPath; }
+        public boolean isSuccess()         { return success; }
+        public String getErrorMessage()    { return errorMessage; }
+        public long getFileSize()          { return fileSize; }
         public boolean wasContentCleaned() { return wasContentCleaned; }
     }
 
-    private final SaveConfig config;
-    private final KarateContentExtractor extractor; // 🔧 依賴提取器而不是重複實現
+    // ════════════════════════════════════════════════════════════════════════
+    // 欄位 & 建構子
+    // ════════════════════════════════════════════════════════════════════════
 
-    /**
-     * 使用預設配置建構
-     */
+    private final SaveConfig config;
+    private final KarateContentExtractor extractor;
+
     public KarateFileSaver() {
         this.config = new SaveConfig();
         this.extractor = new KarateContentExtractor();
     }
 
-    /**
-     * 使用自定義配置建構
-     */
     public KarateFileSaver(SaveConfig config) {
         this.config = config != null ? config : new SaveConfig();
         this.extractor = new KarateContentExtractor();
     }
 
-    /**
-     * 使用自定義配置和提取器建構
-     */
     public KarateFileSaver(SaveConfig config, KarateContentExtractor extractor) {
         this.config = config != null ? config : new SaveConfig();
         this.extractor = extractor != null ? extractor : new KarateContentExtractor();
     }
 
-    /**
-     *  從質量保證結果保存（更新為使用 TestCaseVerification）
-     */
-    public SaveResult saveFromQualityAssuranceResult(TestCaseVerification.QualityAssuranceResult qaResult,
-                                                     List<FileData> originalFiles) {
-        if (qaResult == null || qaResult.getFinalContent() == null) {
-            return new SaveResult(null, false, "質量保證結果為空或無最終內容");
-        }
+    // ════════════════════════════════════════════════════════════════════════
+    // 從 TestCaseVerification 結果保存
+    // （對應 TestCaseVerification v3.0 實際存在的 inner class）
+    // ════════════════════════════════════════════════════════════════════════
 
-        return saveFromContent(qaResult.getFinalContent(), originalFiles, "QA處理後內容");
+    /**
+     * 從 ValidationResult 保存（Phase1 語法驗證 或 Phase2 執行驗證）
+     * 使用 content 參數傳入要保存的 feature 內容，
+     * ValidationResult 本身只記錄是否通過，不含 feature 內容。
+     */
+    public SaveResult saveFromValidationResult(
+            TestCaseVerification.ValidationResult validationResult,
+            String karateContent,
+            List<FileData> originalFiles) {
+
+        if (validationResult == null)
+            return new SaveResult(null, false, "ValidationResult 為空");
+        if (karateContent == null || karateContent.trim().isEmpty())
+            return new SaveResult(null, false, "Karate 內容為空");
+
+        String desc = String.format("ValidationResult（%s）",
+                validationResult.isSuccess() ? "驗證通過" : "驗證失敗");
+        return saveFromContent(karateContent, originalFiles, desc);
     }
 
     /**
-     *  從任意內容智能保存（新增方法）
+     * 從 ExecutionValidationResult 保存
+     * 使用 content 參數傳入要保存的 feature 內容。
      */
+    public SaveResult saveFromExecutionValidationResult(
+            TestCaseVerification.ExecutionValidationResult executionResult,
+            String karateContent,
+            List<FileData> originalFiles) {
+
+        if (executionResult == null)
+            return new SaveResult(null, false, "ExecutionValidationResult 為空");
+        if (karateContent == null || karateContent.trim().isEmpty())
+            return new SaveResult(null, false, "Karate 內容為空");
+
+        String desc = String.format("ExecutionValidationResult（%s）",
+                executionResult.isSuccess() ? "執行通過" : "執行失敗");
+        return saveFromContent(karateContent, originalFiles, desc);
+    }
+
+    /**
+     * 從 ComprehensiveVerificationResult 保存
+     * ComprehensiveVerificationResult 只有 isAllTestsPassed() / getSummaryReport() / getIssues()，
+     * 不含 feature 內容，故需額外傳入 karateContent。
+     */
+    public SaveResult saveFromComprehensiveVerificationResult(
+            TestCaseVerification.ComprehensiveVerificationResult verificationResult,
+            String karateContent,
+            List<FileData> originalFiles) {
+
+        if (verificationResult == null)
+            return new SaveResult(null, false, "ComprehensiveVerificationResult 為空");
+        if (karateContent == null || karateContent.trim().isEmpty())
+            return new SaveResult(null, false, "Karate 內容為空");
+
+        String desc = String.format("ComprehensiveVerificationResult（%s）",
+                verificationResult.isAllTestsPassed() ? "全部通過" : "需要改進");
+        return saveFromContent(karateContent, originalFiles, desc);
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // 通用保存入口
+    // ════════════════════════════════════════════════════════════════════════
+
+    /** 從 AI 回應直接保存 */
+    public SaveResult saveFromAiResponse(String aiResponse, List<FileData> originalFiles) {
+        return saveFromContent(aiResponse, originalFiles, "AI回應");
+    }
+
+    /** 從任意內容保存（使用 KarateContentExtractor 提取） */
     public SaveResult saveFromContent(String content, List<FileData> originalFiles, String contentSource) {
-        if (content == null || content.trim().isEmpty()) {
+        if (content == null || content.trim().isEmpty())
             return new SaveResult(null, false, "內容為空無法保存");
-        }
 
-        //  使用增強的提取器進行內容提取（啟用進階清理）
-        KarateContentExtractor.ExtractionResult extractionResult = extractor.extractKarateFeatures(content, true);
+        KarateContentExtractor.ExtractionResult extractionResult =
+                extractor.extractKarateFeatures(content, true);
 
-        if (!extractionResult.isSuccess()) {
+        if (!extractionResult.isSuccess())
             return new SaveResult(null, false,
-                    String.format("無法從%s中提取有效的Karate內容: %s", contentSource, extractionResult.getMessage()),
+                    String.format("無法從 %s 中提取有效的Karate內容: %s",
+                            contentSource, extractionResult.getMessage()),
                     extractionResult.getWarnings());
-        }
 
-        return saveKarateFeatures(extractionResult.getFeatures(), originalFiles, extractionResult.getWarnings());
+        return saveKarateFeatures(extractionResult.getFeatures(), originalFiles,
+                extractionResult.getWarnings());
     }
 
-    /**
-     *  從綜合驗證結果保存
-     */
-    public SaveResult saveFromComprehensiveVerificationResult(TestCaseVerification.ComprehensiveVerificationResult verificationResult,
-                                                              List<FileData> originalFiles) {
-        if (verificationResult == null || verificationResult.getOriginalContent() == null) {
-            return new SaveResult(null, false, "綜合驗證結果為空或無內容");
-        }
-
-        String contentDescription = String.format("綜合驗證結果（%s）",
-                verificationResult.isOverallSuccess() ? "驗證通過" : "需要改進");
-
-        return saveFromContent(verificationResult.getOriginalContent(), originalFiles, contentDescription);
-    }
-
-    /**
-     *  從增強質量保證結果保存
-     */
-    public SaveResult saveFromEnhancedQualityAssuranceResult(TestCaseVerification.EnhancedQualityAssuranceResult enhancedResult,
-                                                             List<FileData> originalFiles) {
-        if (enhancedResult == null || enhancedResult.getStaticResult() == null ||
-                enhancedResult.getStaticResult().getFinalContent() == null) {
-            return new SaveResult(null, false, "增強質量保證結果為空或無最終內容");
-        }
-
-        String contentDescription = String.format("增強QA處理後內容（%s）",
-                enhancedResult.isOverallSuccess() ? "完全通過" : "需要改進");
-
-        return saveFromContent(enhancedResult.getStaticResult().getFinalContent(), originalFiles, contentDescription);
-    }
-
-    /**
-     * 保存單一 Karate Feature
-     */
+    /** 保存單一 KarateFeature */
     public SaveResult saveKarateFeature(KarateContentExtractor.KarateFeature feature) {
-        List<KarateContentExtractor.KarateFeature> features = new ArrayList<>();
-        features.add(feature);
-        return saveKarateFeatures(features);
+        List<KarateContentExtractor.KarateFeature> list = new ArrayList<>();
+        list.add(feature);
+        return saveKarateFeatures(list);
     }
 
-    /**
-     * 保存多個 Karate Features
-     */
+    /** 保存多個 KarateFeature */
     public SaveResult saveKarateFeatures(List<KarateContentExtractor.KarateFeature> features) {
         return saveKarateFeatures(features, null, new ArrayList<>());
     }
 
-    /**
-     * 保存多個 Karate Features，基於原始檔案資訊
-     */
+    /** 保存多個 KarateFeature，帶原始檔案資訊 */
     public SaveResult saveKarateFeatures(List<KarateContentExtractor.KarateFeature> features,
                                          List<FileData> originalFiles) {
         return saveKarateFeatures(features, originalFiles, new ArrayList<>());
     }
 
-    /**
-     *  內部保存方法（支援提取器警告）
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // 內部實作
+    // ════════════════════════════════════════════════════════════════════════
+
     private SaveResult saveKarateFeatures(List<KarateContentExtractor.KarateFeature> features,
                                           List<FileData> originalFiles,
                                           List<String> extractorWarnings) {
-        if (features == null || features.isEmpty()) {
+        if (features == null || features.isEmpty())
             return new SaveResult(null, false, "沒有要保存的 Karate Feature", extractorWarnings);
-        }
 
-        // 決定輸出目錄
         String outputDirectory = determineOutputDirectory(originalFiles);
-
-        List<SavedFile> savedFiles = new ArrayList<>();
         String timestamp = generateTimestamp();
+        List<SavedFile> savedFiles = new ArrayList<>();
 
         try {
-            // 確保輸出目錄存在
             Path outputDir = createOutputDirectory(outputDirectory);
-
             for (int i = 0; i < features.size(); i++) {
                 KarateContentExtractor.KarateFeature feature = features.get(i);
                 String fileName = generateFileName(feature, i + 1, timestamp);
-
-                SavedFile savedFile = saveIndividualFile(outputDir, fileName, feature.getContent(), feature.wasContentCleaned());
-                savedFiles.add(savedFile);
+                savedFiles.add(saveIndividualFile(outputDir, fileName,
+                        feature.getContent(), feature.wasContentCleaned()));
             }
-
         } catch (IOException e) {
-            return new SaveResult(savedFiles, false, "創建輸出目錄失敗: " + e.getMessage(), extractorWarnings);
+            return new SaveResult(savedFiles, false,
+                    "創建輸出目錄失敗: " + e.getMessage(), extractorWarnings);
         }
 
         int successCount = (int) savedFiles.stream().filter(SavedFile::isSuccess).count();
-        boolean overallSuccess = successCount > 0;
-
-        String message = String.format("保存完成：成功 %d 個，失敗 %d 個檔案。輸出目錄：%s",
+        String message = String.format("保存完成：成功 %d 個，失敗 %d 個。輸出目錄：%s",
                 successCount, savedFiles.size() - successCount, outputDirectory);
 
-        return new SaveResult(savedFiles, overallSuccess, message, extractorWarnings);
+        return new SaveResult(savedFiles, successCount > 0, message, extractorWarnings);
     }
 
-    /**
-     * 🔧 從 AI 回應直接保存（使用增強的提取器）
-     */
-    public SaveResult saveFromAiResponse(String aiResponse, List<FileData> originalFiles) {
-        return saveFromContent(aiResponse, originalFiles, "AI回應");
-    }
-
-    /**
-     * 決定輸出目錄
-     */
     private String determineOutputDirectory(List<FileData> originalFiles) {
-        // 如果有設定固定輸出目錄，直接使用
-        if (config.getOutputDirectory() != null && !config.getOutputDirectory().equals("output/karate")) {
+        if (config.getOutputDirectory() != null &&
+                !config.getOutputDirectory().equals("output/karate"))
             return config.getOutputDirectory();
-        }
 
-        // 嘗試從原始檔案推斷目錄
         if (originalFiles != null && !originalFiles.isEmpty()) {
             try {
-                Path firstFilePath = Paths.get(originalFiles.get(0).getFilePath());
-                Path parentDir = firstFilePath.getParent();
-                if (parentDir != null) {
-                    return parentDir.toString();
-                }
+                Path parent = Paths.get(originalFiles.get(0).getFilePath()).getParent();
+                if (parent != null) return parent.toString();
             } catch (Exception e) {
-                System.err.println("  無法確定原始檔案目錄，使用當前目錄: " + e.getMessage());
+                System.err.println("  無法確定原始檔案目錄，使用預設目錄: " + e.getMessage());
             }
         }
-
         return config.getOutputDirectory();
     }
 
-    /**
-     * 創建輸出目錄
-     */
     private Path createOutputDirectory(String baseDirectory) throws IOException {
         Path outputDir = Paths.get(baseDirectory);
-
-        if (config.isCreateSubDirectory()) {
+        if (config.isCreateSubDirectory())
             outputDir = outputDir.resolve(config.getSubDirectoryName());
-        }
-
-        if (!Files.exists(outputDir)) {
+        if (!Files.exists(outputDir))
             Files.createDirectories(outputDir);
-        }
-
         return outputDir;
     }
 
-    /**
-     * 生成檔名
-     */
-    private String generateFileName(KarateContentExtractor.KarateFeature feature, int index, String timestamp) {
+    private String generateFileName(KarateContentExtractor.KarateFeature feature,
+                                    int index, String timestamp) {
         String baseName = feature.getCleanFileName();
-        if (baseName == null || baseName.trim().isEmpty()) {
+        if (baseName == null || baseName.trim().isEmpty())
             baseName = "GeneratedTest_" + index;
-        }
 
-        String fileName;
         switch (config.getNamingStrategy()) {
-            case FEATURE_NAME_ONLY:
-                fileName = baseName + ".feature";
-                break;
-            case TIMESTAMP_ONLY:
-                fileName = timestamp + ".feature";
-                break;
-            case NUMBERED_SEQUENCE:
-                fileName = String.format("Test_%03d.feature", index);
-                break;
+            case FEATURE_NAME_ONLY:     return baseName + ".feature";
+            case TIMESTAMP_ONLY:        return timestamp + ".feature";
+            case NUMBERED_SEQUENCE:     return String.format("Test_%03d.feature", index);
             case CUSTOM:
-                // 可擴展自定義格式
-                fileName = baseName + "_" + timestamp + ".feature";
-                break;
             case FEATURE_NAME_WITH_TIMESTAMP:
             default:
-                if (config.isUseTimestamp()) {
-                    fileName = baseName + "_" + timestamp + ".feature";
-                } else {
-                    fileName = baseName + ".feature";
-                }
-                break;
+                return config.isUseTimestamp()
+                        ? baseName + "_" + timestamp + ".feature"
+                        : baseName + ".feature";
         }
-
-        return fileName;
     }
 
-    /**
-     * 生成時間戳
-     */
     private String generateTimestamp() {
-        if (!config.isUseTimestamp()) {
-            return "";
-        }
-
-        SimpleDateFormat sdf = new SimpleDateFormat(config.getTimestampFormat());
-        return sdf.format(new Date());
+        if (!config.isUseTimestamp()) return "";
+        return new SimpleDateFormat(config.getTimestampFormat()).format(new Date());
     }
 
-    /**
-     * 保存單一檔案
-     */
-    private SavedFile saveIndividualFile(Path outputDir, String fileName, String content, boolean wasContentCleaned) {
+    private SavedFile saveIndividualFile(Path outputDir, String fileName,
+                                         String content, boolean wasContentCleaned) {
         try {
             Path filePath = outputDir.resolve(fileName);
-
-            Files.writeString(filePath, content, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            Files.write(filePath, content.getBytes("UTF-8"),
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 
             long fileSize = Files.size(filePath);
-            String cleanedIndicator = wasContentCleaned ? " [已清理]" : "";
-            System.out.println("    " + fileName + cleanedIndicator + " 已保存至：" + filePath + " (大小: " + fileSize + " bytes)");
+            String mark = wasContentCleaned ? " [已清理]" : "";
+            System.out.println("    " + fileName + mark +
+                    " 已保存至：" + filePath + " (" + fileSize + " bytes)");
 
             return new SavedFile(fileName, filePath.toString(), true, null, fileSize, wasContentCleaned);
-
         } catch (IOException e) {
-            String errorMessage = "保存檔案失敗: " + e.getMessage();
-            System.err.println("    " + fileName + " - " + errorMessage);
-            return new SavedFile(fileName, "", false, errorMessage, 0, false);
+            String err = "保存失敗: " + e.getMessage();
+            System.err.println("    " + fileName + " - " + err);
+            return new SavedFile(fileName, "", false, err, 0, false);
         }
     }
 
-    /**
-     * 更新保存配置
-     */
+    // ════════════════════════════════════════════════════════════════════════
+    // 配置更新
+    // ════════════════════════════════════════════════════════════════════════
+
     public void updateConfig(SaveConfig newConfig) {
-        if (newConfig != null) {
-            this.config.setOutputDirectory(newConfig.getOutputDirectory());
-            this.config.setUseTimestamp(newConfig.isUseTimestamp());
-            this.config.setTimestampFormat(newConfig.getTimestampFormat());
-            this.config.setCreateSubDirectory(newConfig.isCreateSubDirectory());
-            this.config.setSubDirectoryName(newConfig.getSubDirectoryName());
-            this.config.setNamingStrategy(newConfig.getNamingStrategy());
-        }
+        if (newConfig == null) return;
+        config.setOutputDirectory(newConfig.getOutputDirectory());
+        config.setUseTimestamp(newConfig.isUseTimestamp());
+        config.setTimestampFormat(newConfig.getTimestampFormat());
+        config.setCreateSubDirectory(newConfig.isCreateSubDirectory());
+        config.setSubDirectoryName(newConfig.getSubDirectoryName());
+        config.setNamingStrategy(newConfig.getNamingStrategy());
     }
 
-    /**
-     *  更新提取器配置
-     */
     public void updateExtractorConfig(boolean enableAdvancedCleaning, boolean strictValidation) {
         extractor.setEnableAdvancedCleaning(enableAdvancedCleaning);
         extractor.setStrictValidation(strictValidation);
     }
 
-    /**
-     * 獲取當前配置
-     */
-    public SaveConfig getConfig() {
-        return this.config;
-    }
+    public SaveConfig getConfig()                { return config; }
+    public KarateContentExtractor getExtractor() { return extractor; }
 
-    /**
-     *  獲取提取器實例
-     */
-    public KarateContentExtractor getExtractor() {
-        return this.extractor;
-    }
+    // ════════════════════════════════════════════════════════════════════════
+    // 靜態 Builder
+    // ════════════════════════════════════════════════════════════════════════
 
-    /**
-     * 快速建立常用配置的靜態方法
-     */
     public static class ConfigBuilder {
-        public static SaveConfig defaultConfig() {
-            return new SaveConfig();
-        }
+
+        public static SaveConfig defaultConfig() { return new SaveConfig(); }
 
         public static SaveConfig withOutputDirectory(String directory) {
-            SaveConfig config = new SaveConfig();
-            config.setOutputDirectory(directory);
-            return config;
+            SaveConfig c = new SaveConfig();
+            c.setOutputDirectory(directory);
+            return c;
         }
 
         public static SaveConfig withSubDirectory(String subDirName) {
-            SaveConfig config = new SaveConfig();
-            config.setCreateSubDirectory(true);
-            config.setSubDirectoryName(subDirName);
-            return config;
+            SaveConfig c = new SaveConfig();
+            c.setCreateSubDirectory(true);
+            c.setSubDirectoryName(subDirName);
+            return c;
         }
 
         public static SaveConfig withoutTimestamp() {
-            SaveConfig config = new SaveConfig();
-            config.setUseTimestamp(false);
-            config.setNamingStrategy(FileNamingStrategy.FEATURE_NAME_ONLY);
-            return config;
+            SaveConfig c = new SaveConfig();
+            c.setUseTimestamp(false);
+            c.setNamingStrategy(FileNamingStrategy.FEATURE_NAME_ONLY);
+            return c;
         }
 
         public static SaveConfig numberedSequence() {
-            SaveConfig config = new SaveConfig();
-            config.setNamingStrategy(FileNamingStrategy.NUMBERED_SEQUENCE);
-            return config;
+            SaveConfig c = new SaveConfig();
+            c.setNamingStrategy(FileNamingStrategy.NUMBERED_SEQUENCE);
+            return c;
         }
     }
 }

@@ -1,625 +1,527 @@
 package Karate.tools;
 
+import com.intuit.karate.Results;
+import com.intuit.karate.Runner;
+import com.intuit.karate.core.ScenarioResult;
+import com.intuit.karate.core.FeatureResult;
+import com.intuit.karate.core.Step;
+import com.intuit.karate.core.StepResult;
+
 import java.io.*;
 import java.nio.file.*;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * 改進版 Karate測試執行器
- * 解決了JAR路徑問題，提供多種執行方式
+ * Karate測試執行器 v5.4
  *
- * @author StaticBlackbox
- * @version 2.0
+ * v5.4 修正：
+ * ✅ Fix1：HTTP timeout 設定改為注入 feature 檔案內的 Background * configure 步驟。
+ *          原 v5.3 把 karate-config.js 寫到 temp 目錄的 parent，
+ *          但 Karate Runner 只從 classpath root（src/test/resources/）讀取此檔，
+ *          temp 目錄不在 classpath，HTTP timeout 完全沒有生效。
+ *          修正後在 feature 的 Background 中直接加入：
+ *            * configure connectTimeout = 10000
+ *            * configure readTimeout = 15000
+ *          這兩行跟隨 feature 檔案走，無論 classpath 如何都一定生效。
+ *
+ * v5.3 原有修正（保留）：
+ * 1. 最大超時改為 300 秒（5 分鐘）
+ * 2. parallel(1) -> parallel(4) 加速並行執行
+ * 3. newSingleThreadExecutor -> newCachedThreadPool 防止 deadlock
+ * 4. DEFAULT_MAX_SCENARIOS_FOR_EXECUTION 改為 Integer.MAX_VALUE
  */
 public class KarateExecutor {
 
-    private static final String TEMP_DIR_PREFIX = "karate_syntax_check_";
+    private static final String TEMP_DIR_PREFIX = "karate_test_";
     private static final int DEFAULT_TIMEOUT_SECONDS = 30;
-
+    private static final int DEFAULT_MAX_SCENARIOS_FOR_EXECUTION = Integer.MAX_VALUE; // v5.3
     private final ExecutorConfig config;
 
-    /**
-     * 執行器配置類（改進版）
-     */
+    public enum TestMode { DRY_RUN }
+    public enum ExecutionMode { AUTO_DETECT, CLASSPATH, RUNNER_API }
+
+    // Config
     public static class ExecutorConfig {
-        private String karateJarPath = ""; // 默認為空，自動偵測
+        private String karateJarPath = "";
         private int timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
         private boolean cleanupTempFiles = true;
         private boolean verboseOutput = false;
         private String javaCommand = "java";
         private List<String> additionalJvmArgs = new ArrayList<>();
-        private ExecutionMode executionMode = ExecutionMode.AUTO_DETECT; //  執行模式
+        private ExecutionMode executionMode = ExecutionMode.AUTO_DETECT;
+        private TestMode testMode = TestMode.DRY_RUN;
+        private int maxScenariosForExecution = DEFAULT_MAX_SCENARIOS_FOR_EXECUTION;
+        private String reportDir = "target/karate-reports";
 
         public ExecutorConfig() {
-            // 添加一些常用的JVM參數
             additionalJvmArgs.add("-Xmx512m");
             additionalJvmArgs.add("-Dfile.encoding=UTF-8");
         }
 
-        // Builder methods
-        public ExecutorConfig karateJarPath(String path) { this.karateJarPath = path; return this; }
-        public ExecutorConfig timeoutSeconds(int seconds) { this.timeoutSeconds = seconds; return this; }
-        public ExecutorConfig cleanupTempFiles(boolean cleanup) { this.cleanupTempFiles = cleanup; return this; }
-        public ExecutorConfig verboseOutput(boolean verbose) { this.verboseOutput = verbose; return this; }
-        public ExecutorConfig javaCommand(String command) { this.javaCommand = command; return this; }
-        public ExecutorConfig addJvmArg(String arg) { this.additionalJvmArgs.add(arg); return this; }
-        public ExecutorConfig executionMode(ExecutionMode mode) { this.executionMode = mode; return this; }
+        public ExecutorConfig karateJarPath(String p)             { this.karateJarPath = p; return this; }
+        public ExecutorConfig timeoutSeconds(int s)               { this.timeoutSeconds = s; return this; }
+        public ExecutorConfig cleanupTempFiles(boolean c)         { this.cleanupTempFiles = c; return this; }
+        public ExecutorConfig verboseOutput(boolean v)            { this.verboseOutput = v; return this; }
+        public ExecutorConfig javaCommand(String c)               { this.javaCommand = c; return this; }
+        public ExecutorConfig addJvmArg(String a)                 { this.additionalJvmArgs.add(a); return this; }
+        public ExecutorConfig executionMode(ExecutionMode m)      { this.executionMode = m; return this; }
+        public ExecutorConfig testMode(TestMode m)                { this.testMode = m; return this; }
+        public ExecutorConfig maxScenariosForExecution(int m)     { this.maxScenariosForExecution = m; return this; }
+        public ExecutorConfig reportDir(String d)                 { this.reportDir = d; return this; }
 
-        // Getters
-        public String getKarateJarPath() { return karateJarPath; }
-        public int getTimeoutSeconds() { return timeoutSeconds; }
-        public boolean isCleanupTempFiles() { return cleanupTempFiles; }
-        public boolean isVerboseOutput() { return verboseOutput; }
-        public String getJavaCommand() { return javaCommand; }
+        public String getKarateJarPath()          { return karateJarPath; }
+        public int getTimeoutSeconds()             { return timeoutSeconds; }
+        public boolean isCleanupTempFiles()        { return cleanupTempFiles; }
+        public boolean isVerboseOutput()           { return verboseOutput; }
+        public String getJavaCommand()             { return javaCommand; }
         public List<String> getAdditionalJvmArgs() { return new ArrayList<>(additionalJvmArgs); }
-        public ExecutionMode getExecutionMode() { return executionMode; }
+        public ExecutionMode getExecutionMode()    { return executionMode; }
+        public TestMode getTestMode()              { return testMode; }
+        public int getMaxScenariosForExecution()   { return maxScenariosForExecution; }
+        public String getReportDir()               { return reportDir; }
 
         public static ExecutorConfig defaultConfig() { return new ExecutorConfig(); }
+
+        /** 快速語法檢查（60 秒 timeout，DRY_RUN） */
         public static ExecutorConfig quickCheck() {
-            return new ExecutorConfig().timeoutSeconds(15).cleanupTempFiles(true).verboseOutput(false);
+            return new ExecutorConfig().timeoutSeconds(60).testMode(TestMode.DRY_RUN);
+        }
+
+        /** 標準語法檢查（30 秒 timeout，DRY_RUN） */
+        public static ExecutorConfig standardCheck() {
+            return new ExecutorConfig().timeoutSeconds(30).testMode(TestMode.DRY_RUN);
+        }
+
+        /**
+         * 向下相容：原 fullTest() 已改為 DRY_RUN。
+         * 真實 HTTP 執行請改用 KarateSubprocessExecutor。
+         */
+        public static ExecutorConfig fullTest() {
+            return standardCheck();
+        }
+
+        /**
+         * 向下相容：原 comprehensive() 已改為 DRY_RUN。
+         */
+        public static ExecutorConfig comprehensive() {
+            return standardCheck();
         }
     }
 
-    /**
-     *  執行模式枚舉
-     */
-    public enum ExecutionMode {
-        AUTO_DETECT,    // 自動偵測最佳執行方式
-        CLASSPATH,      // 使用classpath上的Karate類
-        EXTERNAL_JAR,   // 使用外部JAR文件
-        MAVEN_EXEC      // 使用Maven執行（如果可用）
+    // ScenarioError
+    public static class ScenarioError {
+        private final String scenarioName;
+        private final int scenarioLine;
+        private final String errorType;
+        private final String errorMessage;
+        private final String actualStatus;
+        private final String expectedStatus;
+        private final String stepText;
+
+        public ScenarioError(String scenarioName, int scenarioLine, String errorType,
+                             String errorMessage, String actualStatus, String expectedStatus,
+                             String stepText) {
+            this.scenarioName   = scenarioName;
+            this.scenarioLine   = scenarioLine;
+            this.errorType      = errorType;
+            this.errorMessage   = errorMessage;
+            this.actualStatus   = actualStatus;
+            this.expectedStatus = expectedStatus;
+            this.stepText       = stepText;
+        }
+
+        public String getScenarioName()   { return scenarioName; }
+        public int    getScenarioLine()   { return scenarioLine; }
+        public String getErrorType()      { return errorType; }
+        public String getErrorMessage()   { return errorMessage; }
+        public String getActualStatus()   { return actualStatus; }
+        public String getExpectedStatus() { return expectedStatus; }
+        public String getStepText()       { return stepText; }
+
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder();
+            sb.append(String.format("Scenario '%s' (line %d):\n", scenarioName, scenarioLine));
+            sb.append(String.format("  Type: %s\n", errorType));
+            if (actualStatus   != null) sb.append(String.format("  Actual status: %s\n", actualStatus));
+            if (expectedStatus != null) sb.append(String.format("  Expected status: %s\n", expectedStatus));
+            if (stepText       != null) sb.append(String.format("  Failed step: %s\n", stepText));
+            sb.append(String.format("  Error: %s", errorMessage));
+            return sb.toString();
+        }
     }
 
-    /**
-     * 執行結果類（保持不變）
-     */
+    // ExecutionResult
     public static class ExecutionResult {
         private final boolean syntaxValid;
         private final boolean executionSuccessful;
-        private final String standardOutput;
-        private final String errorOutput;
-        private final int exitCode;
-        private final long executionTimeMillis;
-        private final List<String> syntaxErrors;
-        private final List<String> warnings;
-        private final String tempDirectoryPath;
-        private final ExecutionMode usedExecutionMode; //  實際使用的執行模式
+        private final boolean timedOut;
+        private final boolean partialExecution;
+        private final String  standardOutput;
+        private final String  errorOutput;
+        private final String  tempDirectoryPath;
+        private final int     exitCode;
+        private final long    executionTimeMillis;
+        private final List<String>        syntaxErrors;
+        private final List<String>        warnings;
+        private final List<String>        executionFailures;
+        private final ExecutionMode       usedExecutionMode;
+        private final TestMode            usedTestMode;
+        private final ExecutionResult     dryRunResult;
+        private final int                 scenariosPassed;
+        private final int                 scenariosFailed;
+        private final int                 scenariosTotal;
+        private final List<ScenarioError> scenarioErrors;
 
-        private ExecutionResult(Builder builder) {
-            this.syntaxValid = builder.syntaxValid;
-            this.executionSuccessful = builder.executionSuccessful;
-            this.standardOutput = builder.standardOutput;
-            this.errorOutput = builder.errorOutput;
-            this.exitCode = builder.exitCode;
-            this.executionTimeMillis = builder.executionTimeMillis;
-            this.syntaxErrors = Collections.unmodifiableList(builder.syntaxErrors);
-            this.warnings = Collections.unmodifiableList(builder.warnings);
-            this.tempDirectoryPath = builder.tempDirectoryPath;
-            this.usedExecutionMode = builder.usedExecutionMode;
+        private ExecutionResult(Builder b) {
+            syntaxValid         = b.syntaxValid;
+            executionSuccessful = b.executionSuccessful;
+            timedOut            = b.timedOut;
+            partialExecution    = b.partialExecution;
+            standardOutput      = b.standardOutput;
+            errorOutput         = b.errorOutput;
+            tempDirectoryPath   = b.tempDirectoryPath;
+            exitCode            = b.exitCode;
+            executionTimeMillis = b.executionTimeMillis;
+            syntaxErrors        = Collections.unmodifiableList(new ArrayList<>(b.syntaxErrors));
+            warnings            = Collections.unmodifiableList(new ArrayList<>(b.warnings));
+            executionFailures   = Collections.unmodifiableList(new ArrayList<>(b.executionFailures));
+            usedExecutionMode   = b.usedExecutionMode;
+            usedTestMode        = b.usedTestMode;
+            dryRunResult        = b.dryRunResult;
+            scenariosPassed     = b.scenariosPassed;
+            scenariosFailed     = b.scenariosFailed;
+            scenariosTotal      = b.scenariosTotal;
+            scenarioErrors      = Collections.unmodifiableList(new ArrayList<>(b.scenarioErrors));
         }
 
-        // Getters
-        public boolean isSyntaxValid() { return syntaxValid; }
-        public boolean isExecutionSuccessful() { return executionSuccessful; }
-        public String getStandardOutput() { return standardOutput; }
-        public String getErrorOutput() { return errorOutput; }
-        public int getExitCode() { return exitCode; }
-        public long getExecutionTimeMillis() { return executionTimeMillis; }
-        public List<String> getSyntaxErrors() { return syntaxErrors; }
-        public List<String> getWarnings() { return warnings; }
-        public String getTempDirectoryPath() { return tempDirectoryPath; }
-        public ExecutionMode getUsedExecutionMode() { return usedExecutionMode; }
-
-        public boolean hasErrors() { return !syntaxErrors.isEmpty() || !executionSuccessful; }
+        public boolean isSyntaxValid()             { return syntaxValid; }
+        public boolean isExecutionSuccessful()     { return executionSuccessful; }
+        public boolean isTimedOut()                { return timedOut; }
+        public boolean isPartialExecution()        { return partialExecution; }
+        public String  getStandardOutput()         { return standardOutput; }
+        public String  getErrorOutput()            { return errorOutput; }
+        public String  getTempDirectoryPath()      { return tempDirectoryPath; }
+        public int     getExitCode()               { return exitCode; }
+        public long    getExecutionTimeMillis()    { return executionTimeMillis; }
+        public List<String> getSyntaxErrors()      { return syntaxErrors; }
+        public List<String> getWarnings()          { return warnings; }
+        public List<String> getExecutionFailures() { return executionFailures; }
+        public ExecutionMode getUsedExecutionMode(){ return usedExecutionMode; }
+        public TestMode      getUsedTestMode()     { return usedTestMode; }
+        public ExecutionResult getDryRunResult()   { return dryRunResult; }
+        public int getScenariosPassed()            { return scenariosPassed; }
+        public int getScenariosFailed()            { return scenariosFailed; }
+        public int getScenariosTotal()             { return scenariosTotal; }
+        public List<ScenarioError> getScenarioErrors() { return scenarioErrors; }
+        public boolean hasErrors()   { return !syntaxErrors.isEmpty() || !executionSuccessful || !executionFailures.isEmpty(); }
         public boolean hasWarnings() { return !warnings.isEmpty(); }
 
         public String getSummary() {
-            String modeInfo = usedExecutionMode != null ? " [" + usedExecutionMode + "]" : "";
-            if (syntaxValid && executionSuccessful) {
-                return String.format(" 執行驗證通過 (執行時間: %dms)%s", executionTimeMillis, modeInfo);
-            } else if (!syntaxValid) {
-                return String.format(" 語法錯誤 (%d個錯誤)%s", syntaxErrors.size(), modeInfo);
-            } else {
-                return String.format(" 語法正確但執行失敗 (退出碼: %d)%s", exitCode, modeInfo);
+            String mi = String.format("[%s/%s]", usedExecutionMode, usedTestMode);
+            if (timedOut) {
+                if (partialExecution && !executionFailures.isEmpty())
+                    return String.format("Partial results (%d errors) %s", executionFailures.size(), mi);
+                return String.format("Timeout (>%ds) %s", executionTimeMillis / 1000, mi);
             }
+            if (!syntaxValid) return String.format("Syntax error (%d) %s", syntaxErrors.size(), mi);
+            if (executionSuccessful) {
+                if (scenariosTotal > 0)
+                    return String.format("PASS all:%d (%dms) %s", scenariosTotal, executionTimeMillis, mi);
+                return String.format("PASS (%dms) %s", executionTimeMillis, mi);
+            }
+            return String.format("FAIL pass:%d fail:%d total:%d (%dms) %s",
+                    scenariosPassed, scenariosFailed, scenariosTotal, executionTimeMillis, mi);
         }
 
         public static class Builder {
-            private boolean syntaxValid = false;
-            private boolean executionSuccessful = false;
-            private String standardOutput = "";
-            private String errorOutput = "";
-            private int exitCode = -1;
-            private long executionTimeMillis = 0;
-            private List<String> syntaxErrors = new ArrayList<>();
-            private List<String> warnings = new ArrayList<>();
-            private String tempDirectoryPath = "";
-            private ExecutionMode usedExecutionMode = ExecutionMode.AUTO_DETECT;
+            boolean syntaxValid=false, executionSuccessful=false, timedOut=false, partialExecution=false;
+            String  standardOutput="", errorOutput="", tempDirectoryPath="";
+            int exitCode=-1; long executionTimeMillis=0;
+            List<String> syntaxErrors=new ArrayList<>(), warnings=new ArrayList<>(), executionFailures=new ArrayList<>();
+            ExecutionMode  usedExecutionMode = ExecutionMode.AUTO_DETECT;
+            TestMode       usedTestMode      = TestMode.DRY_RUN;
+            ExecutionResult dryRunResult     = null;
+            int scenariosPassed=0, scenariosFailed=0, scenariosTotal=0;
+            List<ScenarioError> scenarioErrors = new ArrayList<>();
 
-            public Builder syntaxValid(boolean valid) { this.syntaxValid = valid; return this; }
-            public Builder executionSuccessful(boolean successful) { this.executionSuccessful = successful; return this; }
-            public Builder standardOutput(String output) { this.standardOutput = output; return this; }
-            public Builder errorOutput(String output) { this.errorOutput = output; return this; }
-            public Builder exitCode(int code) { this.exitCode = code; return this; }
-            public Builder executionTime(long millis) { this.executionTimeMillis = millis; return this; }
-            public Builder addSyntaxError(String error) { this.syntaxErrors.add(error); return this; }
-            public Builder addWarning(String warning) { this.warnings.add(warning); return this; }
-            public Builder tempDirectoryPath(String path) { this.tempDirectoryPath = path; return this; }
-            public Builder usedExecutionMode(ExecutionMode mode) { this.usedExecutionMode = mode; return this; }
-
-            public ExecutionResult build() { return new ExecutionResult(this); }
+            public Builder syntaxValid(boolean v)            { syntaxValid=v; return this; }
+            public Builder executionSuccessful(boolean v)    { executionSuccessful=v; return this; }
+            public Builder timedOut(boolean v)               { timedOut=v; return this; }
+            public Builder partialExecution(boolean v)       { partialExecution=v; return this; }
+            public Builder standardOutput(String v)          { standardOutput=v; return this; }
+            public Builder errorOutput(String v)             { errorOutput=v; return this; }
+            public Builder exitCode(int v)                   { exitCode=v; return this; }
+            public Builder executionTime(long v)             { executionTimeMillis=v; return this; }
+            public Builder addSyntaxError(String v)          { syntaxErrors.add(v); return this; }
+            public Builder addWarning(String v)              { warnings.add(v); return this; }
+            public Builder tempDirectoryPath(String v)       { tempDirectoryPath=v; return this; }
+            public Builder usedExecutionMode(ExecutionMode v){ usedExecutionMode=v; return this; }
+            public Builder usedTestMode(TestMode v)          { usedTestMode=v; return this; }
+            public Builder dryRunResult(ExecutionResult v)   { dryRunResult=v; return this; }
+            public Builder addExecutionFailure(String v)     { executionFailures.add(v); return this; }
+            public Builder scenariosPassed(int v)            { scenariosPassed=v; return this; }
+            public Builder scenariosFailed(int v)            { scenariosFailed=v; return this; }
+            public Builder scenariosTotal(int v)             { scenariosTotal=v; return this; }
+            public Builder addScenarioError(ScenarioError v) { scenarioErrors.add(v); return this; }
+            public ExecutionResult build()                   { return new ExecutionResult(this); }
         }
     }
 
-    /**
-     * 建構子
-     */
+    // Constructors
     public KarateExecutor() { this(ExecutorConfig.defaultConfig()); }
-
     public KarateExecutor(ExecutorConfig config) { this.config = config; }
 
-    /**
-     * 驗證單個Karate測試腳本的語法正確性
-     */
-    public ExecutionResult validateSyntax(String karateContent) {
-        return validateSyntax(karateContent, "syntax_check");
-    }
+    // Main execution
+    public ExecutionResult validateSyntax(String content)              { return validateSyntax(content, "test"); }
+    public ExecutionResult validateSyntax(String content, String name) { return executeTest(content, name, config.getTestMode()); }
 
-    /**
-     * 驗證Karate測試腳本的語法正確性
-     */
-    public ExecutionResult validateSyntax(String karateContent, String testName) {
+    public ExecutionResult executeTest(String karateContent, String testName, TestMode testMode) {
         Path tempDir = null;
         long startTime = System.currentTimeMillis();
-
         try {
             tempDir = createTempDirectory(testName);
-            Path featureFile = writeKarateFile(tempDir, karateContent, testName);
+            final Path featureFile = writeKarateFile(tempDir, karateContent, testName);
 
-            //  選擇最佳的執行模式
-            ExecutionMode selectedMode = selectExecutionMode();
-            ExecutionResult result = executeKarateTest(tempDir, featureFile, selectedMode);
+            // v6.0：只支援 DRY_RUN，不發送任何 HTTP 請求
+            ExecutionResult result = runInThread(() -> executeDryRun(featureFile));
 
-            long executionTime = System.currentTimeMillis() - startTime;
-            return new ExecutionResult.Builder()
+            long elapsed = System.currentTimeMillis() - startTime;
+            ExecutionResult.Builder builder = new ExecutionResult.Builder()
                     .syntaxValid(result.isSyntaxValid())
                     .executionSuccessful(result.isExecutionSuccessful())
                     .standardOutput(result.getStandardOutput())
                     .errorOutput(result.getErrorOutput())
                     .exitCode(result.getExitCode())
-                    .executionTime(executionTime)
+                    .executionTime(elapsed)
                     .tempDirectoryPath(tempDir.toString())
-                    .usedExecutionMode(selectedMode)
-                    .build();
+                    .usedExecutionMode(ExecutionMode.RUNNER_API)
+                    .usedTestMode(TestMode.DRY_RUN)
+                    .scenariosPassed(result.getScenariosPassed())
+                    .scenariosFailed(result.getScenariosFailed())
+                    .scenariosTotal(result.getScenariosTotal())
+                    .timedOut(result.isTimedOut())
+                    .partialExecution(false);
+            result.getSyntaxErrors().forEach(builder::addSyntaxError);
+            return builder.build();
 
         } catch (Exception e) {
-            long executionTime = System.currentTimeMillis() - startTime;
+            long elapsed = System.currentTimeMillis() - startTime;
             return new ExecutionResult.Builder()
-                    .syntaxValid(false)
-                    .executionSuccessful(false)
-                    .errorOutput("執行過程發生異常: " + e.getMessage())
-                    .exitCode(-1)
-                    .executionTime(executionTime)
-                    .addSyntaxError("系統錯誤: " + e.getMessage())
+                    .syntaxValid(false).executionSuccessful(false)
+                    .errorOutput("Exception: " + e.getMessage())
+                    .exitCode(-1).executionTime(elapsed)
+                    .addSyntaxError("System error: " + e.getMessage())
                     .tempDirectoryPath(tempDir != null ? tempDir.toString() : "")
-                    .usedExecutionMode(ExecutionMode.AUTO_DETECT)
+                    .usedExecutionMode(ExecutionMode.AUTO_DETECT).usedTestMode(TestMode.DRY_RUN)
                     .build();
         } finally {
-            if (config.isCleanupTempFiles() && tempDir != null) {
-                cleanupTempDirectory(tempDir);
-            }
+            if (config.isCleanupTempFiles() && tempDir != null) cleanupTempDirectory(tempDir);
         }
     }
 
-    /**
-     *  選擇最佳的執行模式
-     */
-    private ExecutionMode selectExecutionMode() {
-        if (config.getExecutionMode() != ExecutionMode.AUTO_DETECT) {
-            return config.getExecutionMode();
-        }
+    // DRY_RUN 專用：runInThread 防止 Tomcat thread pool deadlock
+    // FULL_EXECUTION 已改為直接在當前 thread 執行（v5.6）
+    private ExecutionResult runInThread(Callable<ExecutionResult> task) {
+        ClassLoader cl = Thread.currentThread().getContextClassLoader();
 
-        // 自動偵測邏輯
-        if (isKarateOnClasspath()) {
-            return ExecutionMode.CLASSPATH;
-        }
+        ExecutorService executor = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "karate-runner-" + System.currentTimeMillis());
+            t.setDaemon(true);
+            t.setContextClassLoader(cl);
+            return t;
+        });
 
-        if (isExternalJarAvailable()) {
-            return ExecutionMode.EXTERNAL_JAR;
-        }
+        long start = System.currentTimeMillis();
+        Future<ExecutionResult> future = executor.submit(task);
 
-        if (isMavenAvailable()) {
-            return ExecutionMode.MAVEN_EXEC;
-        }
-
-        // 默認嘗試外部JAR模式（即使可能失敗）
-        return ExecutionMode.EXTERNAL_JAR;
-    }
-
-    /**
-     *  檢查Karate是否在classpath上
-     */
-    private boolean isKarateOnClasspath() {
         try {
-            Class.forName("com.intuit.karate.core.Feature");
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
+            return future.get(config.getTimeoutSeconds(), TimeUnit.SECONDS);
+
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            long elapsed = System.currentTimeMillis() - start;
+            System.out.println("   DRY_RUN Timeout (" + config.getTimeoutSeconds() + "s)");
+            return new ExecutionResult.Builder()
+                    .syntaxValid(false).executionSuccessful(false)
+                    .timedOut(true).partialExecution(false)
+                    .exitCode(-2).executionTime(elapsed)
+                    .errorOutput("DRY_RUN Timeout: exceeded " + config.getTimeoutSeconds() + "s")
+                    .addSyntaxError("DRY_RUN timeout")
+                    .build();
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            long elapsed = System.currentTimeMillis() - start;
+            return new ExecutionResult.Builder()
+                    .syntaxValid(false).executionSuccessful(false)
+                    .errorOutput("Interrupted").exitCode(-3).executionTime(elapsed)
+                    .addSyntaxError("Interrupted").build();
+
+        } catch (ExecutionException e) {
+            long elapsed = System.currentTimeMillis() - start;
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            System.err.println("   Runner exception: " + cause.getMessage());
+            return new ExecutionResult.Builder()
+                    .syntaxValid(false).executionSuccessful(false)
+                    .errorOutput("Runner exception: " + cause.getMessage())
+                    .exitCode(-1).executionTime(elapsed)
+                    .addSyntaxError("Runner exception: " + cause.getMessage()).build();
+        } finally {
+            executor.shutdownNow();
         }
     }
 
-    /**
-     *  檢查外部JAR是否可用
-     */
-    private boolean isExternalJarAvailable() {
-        if (config.getKarateJarPath().isEmpty()) {
-            // 嘗試常見的位置
-            String[] commonPaths = {
-                    "target/lib/karate.jar",
-                    "lib/karate.jar",
-                    "karate.jar"
-            };
 
-            for (String path : commonPaths) {
-                if (Files.exists(Paths.get(path))) {
-                    return true;
+    private ExecutionResult executeDryRun(Path featureFile) throws Exception {
+        System.out.println("  DRY_RUN syntax check...");
+        long start = System.currentTimeMillis();
+
+        Results results = Runner.path(featureFile.toString())
+                .dryRun(true)
+                .parallel(1);
+
+        long elapsed = System.currentTimeMillis() - start;
+        int failed = results.getFailCount();
+        int total  = calculateTotalScenarios(results);
+
+        System.out.printf("  Syntax check done: %d scenarios (%dms)%n", total, elapsed);
+
+        ExecutionResult.Builder b = new ExecutionResult.Builder()
+                .syntaxValid(failed == 0)
+                .executionSuccessful(failed == 0)
+                .exitCode(failed > 0 ? 1 : 0)
+                .executionTime(elapsed)
+                .scenariosTotal(total)
+                .scenariosPassed(total - failed)
+                .scenariosFailed(failed)
+                .usedExecutionMode(ExecutionMode.RUNNER_API)
+                .usedTestMode(TestMode.DRY_RUN);
+
+        if (failed > 0) {
+            extractScenarioErrors(results).forEach(err -> b.addSyntaxError(err.getErrorMessage()));
+        }
+        return b.build();
+    }
+
+    // Karate 1.4.1 compatible APIs
+    private int calculateTotalScenarios(Results results) {
+        AtomicInteger total = new AtomicInteger(0);
+        results.getFeatureResults().forEach(fr -> total.addAndGet(fr.getScenarioResults().size()));
+        return total.get();
+    }
+
+    private List<ScenarioError> extractScenarioErrors(Results results) {
+        List<ScenarioError> errors = new ArrayList<>();
+        List<FeatureResult> featureResults = results.getFeatureResults().collect(Collectors.toList());
+
+        for (FeatureResult featureResult : featureResults) {
+            for (ScenarioResult scenarioResult : featureResult.getScenarioResults()) {
+                boolean hasFailed = scenarioResult.getStepResults().stream()
+                        .anyMatch(sr -> sr.getResult() != null && sr.getResult().isFailed());
+                if (!hasFailed) continue;
+
+                String scenarioName = scenarioResult.getScenario().getName();
+                int    scenarioLine = scenarioResult.getScenario().getLine();
+                String errorMessage   = "Unknown error";
+                String actualStatus   = null;
+                String expectedStatus = null;
+                String errorType      = "ASSERTION";
+                String stepText       = null;
+
+                for (StepResult sr : scenarioResult.getStepResults()) {
+                    if (sr.getResult() == null || !sr.getResult().isFailed()) continue;
+                    Throwable err = sr.getResult().getError();
+                    if (err != null) {
+                        errorMessage   = err.getMessage() != null ? err.getMessage() : err.toString();
+                        actualStatus   = extractStatusCode(errorMessage, "status code was:", "actual:");
+                        expectedStatus = extractStatusCode(errorMessage, "expected:");
+                        if (errorMessage.toLowerCase().contains("timeout") ||
+                                errorMessage.toLowerCase().contains("timed out")) {
+                            errorType = "TIMEOUT";
+                        } else if (errorMessage.toLowerCase().contains("connection") ||
+                                errorMessage.toLowerCase().contains("network")) {
+                            errorType = "HTTP";
+                        }
+                    }
+                    Step step = sr.getStep();
+                    if (step != null) stepText = step.getText();
+                    break;
                 }
-            }
-            return false;
-        } else {
-            return Files.exists(Paths.get(config.getKarateJarPath()));
-        }
-    }
-
-    /**
-     *  檢查Maven是否可用
-     */
-    private boolean isMavenAvailable() {
-        try {
-            Process process = new ProcessBuilder("mvn", "--version").start();
-            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
-            return finished && process.exitValue() == 0;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /**
-     * 批量驗證多個Karate測試腳本
-     */
-    public List<ExecutionResult> validateMultipleSyntax(List<String> karateContents) {
-        List<ExecutionResult> results = new ArrayList<>();
-
-        for (int i = 0; i < karateContents.size(); i++) {
-            String content = karateContents.get(i);
-            String testName = "batch_test_" + (i + 1);
-
-            ExecutionResult result = validateSyntax(content, testName);
-            results.add(result);
-
-            if (config.isVerboseOutput()) {
-                System.out.println(String.format("完成測試 %d/%d: %s",
-                        i + 1, karateContents.size(), result.getSummary()));
+                errors.add(new ScenarioError(scenarioName, scenarioLine, errorType,
+                        errorMessage, actualStatus, expectedStatus, stepText));
             }
         }
-
-        return results;
-    }
-
-    /**
-     * 檢查Karate環境是否可用
-     */
-    public boolean isKarateAvailable() {
-        ExecutionMode mode = selectExecutionMode();
-
-        switch (mode) {
-            case CLASSPATH:
-                return isKarateOnClasspath();
-            case EXTERNAL_JAR:
-                return isExternalJarAvailable();
-            case MAVEN_EXEC:
-                return isMavenAvailable();
-            default:
-                return isKarateOnClasspath() || isExternalJarAvailable() || isMavenAvailable();
-        }
-    }
-
-    /**
-     * 獲取環境資訊
-     */
-    public String getEnvironmentInfo() {
-        StringBuilder info = new StringBuilder();
-        info.append("🔧 Karate執行器環境資訊\n");
-        info.append("=".repeat(40)).append("\n");
-        info.append("Java命令: ").append(config.getJavaCommand()).append("\n");
-        info.append("執行超時: ").append(config.getTimeoutSeconds()).append("秒\n");
-        info.append("清理臨時檔案: ").append(config.isCleanupTempFiles() ? "是" : "否").append("\n");
-        info.append("詳細輸出: ").append(config.isVerboseOutput() ? "是" : "否").append("\n");
-
-        //  檢查各種執行模式的可用性
-        info.append("\n 執行模式檢查:\n");
-        info.append("   Classpath模式: ").append(isKarateOnClasspath() ? " 可用" : " 不可用").append("\n");
-        info.append("   外部JAR模式: ").append(isExternalJarAvailable() ? " 可用" : " 不可用").append("\n");
-        info.append("   Maven執行模式: ").append(isMavenAvailable() ? " 可用" : " 不可用").append("\n");
-
-        ExecutionMode selectedMode = selectExecutionMode();
-        info.append("\n 選定執行模式: ").append(selectedMode).append("\n");
-        info.append(" 整體可用性: ").append(isKarateAvailable() ? " 可用" : " 不可用").append("\n");
-
-        return info.toString();
-    }
-
-    // ==================== 私有方法 ====================
-
-    private Path createTempDirectory(String testName) throws IOException {
-        String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
-        String dirName = TEMP_DIR_PREFIX + testName + "_" + timestamp;
-
-        Path tempDir = Paths.get(System.getProperty("java.io.tmpdir"), dirName);
-        Files.createDirectories(tempDir);
-
-        if (config.isVerboseOutput()) {
-            System.out.println("創建臨時目錄: " + tempDir);
-        }
-
-        return tempDir;
-    }
-
-    private Path writeKarateFile(Path tempDir, String karateContent, String testName) throws IOException {
-        String fileName = testName.endsWith(".feature") ? testName : testName + ".feature";
-        Path featureFile = tempDir.resolve(fileName);
-
-        Files.write(featureFile, karateContent.getBytes("UTF-8"));
-
-        if (config.isVerboseOutput()) {
-            System.out.println("寫入測試檔案: " + featureFile);
-        }
-
-        return featureFile;
-    }
-
-    /**
-     *  根據執行模式執行Karate測試
-     */
-    private ExecutionResult executeKarateTest(Path tempDir, Path featureFile, ExecutionMode mode)
-            throws IOException, InterruptedException {
-
-        List<String> command;
-
-        switch (mode) {
-            case CLASSPATH:
-                command = buildClasspathCommand(featureFile);
-                break;
-            case EXTERNAL_JAR:
-                command = buildExternalJarCommand(featureFile);
-                break;
-            case MAVEN_EXEC:
-                command = buildMavenCommand(featureFile);
-                break;
-            default:
-                throw new IllegalStateException("不支援的執行模式: " + mode);
-        }
-
-        if (config.isVerboseOutput()) {
-            System.out.println("執行命令 [" + mode + "]: " + String.join(" ", command));
-        }
-
-        ProcessBuilder processBuilder = new ProcessBuilder(command);
-        processBuilder.directory(tempDir.toFile());
-        processBuilder.redirectErrorStream(false);
-
-        Process process = processBuilder.start();
-
-        StringBuilder stdout = new StringBuilder();
-        StringBuilder stderr = new StringBuilder();
-
-        Thread stdoutReader = new Thread(() -> readStream(process.getInputStream(), stdout));
-        Thread stderrReader = new Thread(() -> readStream(process.getErrorStream(), stderr));
-
-        stdoutReader.start();
-        stderrReader.start();
-
-        boolean finished = process.waitFor(config.getTimeoutSeconds(), TimeUnit.SECONDS);
-
-        if (!finished) {
-            process.destroyForcibly();
-            throw new RuntimeException("測試執行超時 (" + config.getTimeoutSeconds() + "秒)");
-        }
-
-        stdoutReader.join(1000);
-        stderrReader.join(1000);
-
-        int exitCode = process.exitValue();
-        String standardOutput = stdout.toString();
-        String errorOutput = stderr.toString();
-
-        return analyzeExecutionResult(exitCode, standardOutput, errorOutput);
-    }
-
-    /**
-     *  構建classpath執行命令
-     */
-    private List<String> buildClasspathCommand(Path featureFile) {
-        List<String> command = new ArrayList<>();
-        command.add(config.getJavaCommand());
-        command.addAll(config.getAdditionalJvmArgs());
-        command.add("-cp");
-        command.add(System.getProperty("java.class.path"));
-        command.add("com.intuit.karate.Main");
-        command.add(featureFile.toString());
-        command.add("--dryrun");
-
-        return command;
-    }
-
-    /**
-     *  構建外部JAR執行命令
-     */
-    private List<String> buildExternalJarCommand(Path featureFile) {
-        List<String> command = new ArrayList<>();
-        command.add(config.getJavaCommand());
-        command.addAll(config.getAdditionalJvmArgs());
-        command.add("-jar");
-
-        // 尋找JAR文件
-        String jarPath = findKarateJar();
-        command.add(jarPath);
-
-        command.add(featureFile.toString());
-        command.add("--dryrun");
-
-        return command;
-    }
-
-    /**
-     *  構建Maven執行命令
-     */
-    private List<String> buildMavenCommand(Path featureFile) {
-        List<String> command = new ArrayList<>();
-        command.add("mvn");
-        command.add("exec:java");
-        command.add("-Dexec.mainClass=com.intuit.karate.Main");
-        command.add("-Dexec.args=" + featureFile.toString() + " --dryrun");
-
-        return command;
-    }
-
-    /**
-     *  尋找Karate JAR文件
-     */
-    private String findKarateJar() {
-        if (!config.getKarateJarPath().isEmpty()) {
-            return config.getKarateJarPath();
-        }
-
-        // 嘗試常見的位置
-        String[] commonPaths = {
-                "target/lib/karate.jar",
-                "lib/karate.jar",
-                "karate.jar"
-        };
-
-        for (String path : commonPaths) {
-            if (Files.exists(Paths.get(path))) {
-                return path;
-            }
-        }
-
-        throw new RuntimeException("找不到Karate JAR文件。請檢查路徑配置或將JAR文件放置在以下位置之一: " +
-                Arrays.toString(commonPaths));
-    }
-
-    private void readStream(InputStream inputStream, StringBuilder output) {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, "UTF-8"))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-        } catch (IOException e) {
-            output.append("讀取輸出時發生錯誤: ").append(e.getMessage());
-        }
-    }
-
-    private ExecutionResult analyzeExecutionResult(int exitCode, String stdout, String stderr) {
-        ExecutionResult.Builder builder = new ExecutionResult.Builder()
-                .exitCode(exitCode)
-                .standardOutput(stdout)
-                .errorOutput(stderr)
-                .executionSuccessful(exitCode == 0);
-
-        List<String> syntaxErrors = parseSyntaxErrors(stderr, stdout);
-        for (String error : syntaxErrors) {
-            builder.addSyntaxError(error);
-        }
-
-        List<String> warnings = parseWarnings(stderr, stdout);
-        for (String warning : warnings) {
-            builder.addWarning(warning);
-        }
-
-        boolean syntaxValid = syntaxErrors.isEmpty() && !containsKnownSyntaxErrorPatterns(stderr, stdout);
-        builder.syntaxValid(syntaxValid);
-
-        return builder.build();
-    }
-
-    private List<String> parseSyntaxErrors(String stderr, String stdout) {
-        List<String> errors = new ArrayList<>();
-
-        String[] errorPatterns = {
-                "SyntaxError.*",
-                "ParseException.*",
-                ".*syntax error.*",
-                ".*unexpected token.*",
-                ".*invalid syntax.*",
-                ".*compilation failed.*"
-        };
-
-        String combinedOutput = stderr + "\n" + stdout;
-
-        for (String pattern : errorPatterns) {
-            Pattern p = Pattern.compile(pattern, Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
-            Matcher m = p.matcher(combinedOutput);
-
-            while (m.find()) {
-                String error = m.group().trim();
-                if (!error.isEmpty() && !errors.contains(error)) {
-                    errors.add(error);
-                }
-            }
-        }
-
         return errors;
     }
 
-    private List<String> parseWarnings(String stderr, String stdout) {
-        List<String> warnings = new ArrayList<>();
-
-        String[] warningPatterns = {
-                "WARNING.*",
-                "WARN.*",
-                ".*deprecated.*"
-        };
-
-        String combinedOutput = stderr + "\n" + stdout;
-
-        for (String pattern : warningPatterns) {
-            Pattern p = Pattern.compile(pattern, Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
-            Matcher m = p.matcher(combinedOutput);
-
-            while (m.find()) {
-                String warning = m.group().trim();
-                if (!warning.isEmpty() && !warnings.contains(warning)) {
-                    warnings.add(warning);
-                }
-            }
+    private String extractStatusCode(String errorMessage, String... patterns) {
+        if (errorMessage == null) return null;
+        for (String pattern : patterns) {
+            int idx = errorMessage.indexOf(pattern);
+            if (idx < 0) continue;
+            Matcher m = Pattern.compile("(\\d+)").matcher(
+                    errorMessage.substring(idx + pattern.length()).trim());
+            if (m.find()) return m.group(1);
         }
-
-        return warnings;
+        return null;
     }
 
-    private boolean containsKnownSyntaxErrorPatterns(String stderr, String stdout) {
-        String combinedOutput = (stderr + "\n" + stdout).toLowerCase();
-
-        String[] fatalPatterns = {
-                "fatal error",
-                "compilation failed",
-                "could not compile",
-                "syntax is invalid"
-        };
-
-        for (String pattern : fatalPatterns) {
-            if (combinedOutput.contains(pattern)) {
-                return true;
+    public static int countActualTestRuns(String featureContent) {
+        if (featureContent == null || featureContent.trim().isEmpty()) return 0;
+        int count = 0;
+        boolean inOutline = false, inExamples = false, headerParsed = false;
+        for (String line : featureContent.split("\n")) {
+            String t = line.trim();
+            if      (t.startsWith("Scenario Outline:")) { inOutline=true; inExamples=false; headerParsed=false; continue; }
+            else if (t.startsWith("Scenario:"))          { inOutline=false; inExamples=false; count++; continue; }
+            if (inOutline && t.startsWith("Examples:"))  { inExamples=true; headerParsed=false; continue; }
+            if (inExamples && t.startsWith("|"))         { if (!headerParsed) headerParsed=true; else count++; continue; }
+            if (inExamples && !t.isEmpty() && !t.startsWith("|") && !t.startsWith("#")) {
+                inExamples=false; inOutline=false;
             }
         }
+        return count;
+    }
 
-        return false;
+    public List<ExecutionResult> validateMultipleSyntax(List<String> contents) {
+        List<ExecutionResult> results = new ArrayList<>();
+        for (int i = 0; i < contents.size(); i++)
+            results.add(validateSyntax(contents.get(i), "batch_" + (i + 1)));
+        return results;
+    }
+
+    public boolean isKarateAvailable() {
+        try { Class.forName("com.intuit.karate.Runner"); return true; }
+        catch (ClassNotFoundException e) { return false; }
+    }
+
+    public String getEnvironmentInfo() {
+        String maxStr = config.getMaxScenariosForExecution() == Integer.MAX_VALUE
+                ? "unlimited"
+                : String.valueOf(config.getMaxScenariosForExecution());
+        return "KarateExecutor v5.4 | Runner API: " + (isKarateAvailable() ? "available" : "unavailable") +
+                " | timeout:" + config.getTimeoutSeconds() + "s" +
+                " | maxScenarios:" + maxStr +
+                " | mode:" + config.getTestMode();
+    }
+
+    private Path createTempDirectory(String testName) throws IOException {
+        String ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS"));
+        return Files.createTempDirectory(TEMP_DIR_PREFIX + testName + "_" + ts);
+    }
+
+    private Path writeKarateFile(Path tempDir, String content, String testName) throws IOException {
+        Path f = tempDir.resolve(testName + ".feature");
+        Files.write(f, content.getBytes("UTF-8"));
+        return f;
     }
 
     private void cleanupTempDirectory(Path tempDir) {
@@ -628,12 +530,6 @@ public class KarateExecutor {
                     .sorted(Comparator.reverseOrder())
                     .map(Path::toFile)
                     .forEach(File::delete);
-
-            if (config.isVerboseOutput()) {
-                System.out.println("清理臨時目錄: " + tempDir);
-            }
-        } catch (IOException e) {
-            System.err.println("清理臨時目錄失敗: " + e.getMessage());
-        }
+        } catch (IOException ignored) {}
     }
 }

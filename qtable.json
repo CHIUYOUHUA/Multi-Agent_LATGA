@@ -1,0 +1,22 @@
+{
+  "qTable": {
+    "GET /{width}/{height}::grayscale": {"boundary_shift": -0.021477696000000004, "type_confusion": -0.03, "format_break": -0.03, "length_extreme": 0.0, "encoding_anomaly": 0.0, "null_or_empty": -0.03},
+    "GET /{width}/{height}::random": {"boundary_shift": -0.03, "type_confusion": -0.011595180000000004, "format_break": -0.03, "length_extreme": -0.03, "encoding_anomaly": -0.03, "null_or_empty": 0.0},
+    "GET /id/{id}/{width}/{height}::grayscale": {"boundary_shift": -0.021477696000000004, "type_confusion": -0.03, "format_break": -0.03, "length_extreme": -0.03, "encoding_anomaly": 0.0, "null_or_empty": 0.0},
+    "GET /seed/{seed}/{width}/{height}::seed": {"boundary_shift": -0.021477696000000004, "type_confusion": -0.03, "format_break": -0.03, "length_extreme": -0.15, "encoding_anomaly": 0.0, "null_or_empty": 0.0},
+    "GET /seed/{seed}/{width}/{height}::grayscale": {"boundary_shift": -0.021477696000000004, "type_confusion": -0.03, "format_break": -0.03, "length_extreme": -0.03, "encoding_anomaly": 0.0, "null_or_empty": 0.0},
+    "GET /{width}/{height}.webp::grayscale": {"boundary_shift": 0.012174719999999993, "type_confusion": 0.0, "format_break": 0.0, "length_extreme": -0.06570000000000001, "encoding_anomaly": 0.0, "null_or_empty": -0.03},
+    "GET /seed/{seed}/info::seed": {"boundary_shift": -0.032772, "type_confusion": -0.051000000000000004, "format_break": -0.03, "length_extreme": -0.03, "encoding_anomaly": -0.03, "null_or_empty": -0.15},
+    "GET /{width}/{height}.jpg::grayscale": {"boundary_shift": -0.021477696000000004, "type_confusion": -0.03, "format_break": 0.0, "length_extreme": -0.03, "encoding_anomaly": -0.03, "null_or_empty": 0.0}
+  },
+  "seenOutcomes": [
+    "GET /{width}/{height}::grayscale::200",
+    "GET /{width}/{height}::random::200",
+    "GET /{width}/{height}.jpg::grayscale::200",
+    "GET /seed/{seed}/info::seed::200",
+    "GET /{width}/{height}.webp::grayscale::200",
+    "GET /seed/{seed}/{width}/{height}::seed::200",
+    "GET /id/{id}/{width}/{height}::grayscale::200",
+    "GET /seed/{seed}/{width}/{height}::grayscale::200"
+  ]
+}
