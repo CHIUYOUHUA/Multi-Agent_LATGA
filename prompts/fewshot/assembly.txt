@@ -1,0 +1,110 @@
+%% ======================================================================
+%% fewshot/assembly.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：把主 prompt、自訂指令、上傳的檔案、範例組成 A 線 STEP 2 送出的完整 prompt。
+%% 什麼時候送：每次生成都送（C1～C6）。
+%% 程式：FewShotManager.buildCompletePrompt()（part01～10）；buildCustomPromptOnly()（part11～15，目前沒有程式呼叫）。
+%% {{CUSTOM_PROMPT_SEPARATOR}} 都是 80 個「=」的分隔線。
+%% ======================================================================
+%% ▼ part01：有自訂指令才送。{{value2}} = 前端 Customed Prompt 的內容。
+<<<part01>>>
+
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 用戶自定義指令（優先級：高）:
+{{CUSTOM_PROMPT_SEPARATOR}}
+{{value2}}
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 重要提醒：請在處理時特別注意並優先遵循上述自定義指令，將其整合到分析和生成過程的每個步驟中。
+如果自定義指令與預設行為有衝突，請以自定義指令為準。
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+
+%% ▼ part02：上傳檔案區塊開頭。
+<<<part02>>>
+
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 以下是需要處理的實際檔案：
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+%% ▼ part03：★ 上傳的每個檔案一次：{{value1}} 序號，{{value2}} 檔名（例如 openapi.json、odg.json），{{value3}} 檔案全文。Swagger 和 ODG 就是從這裡送給 LLM。
+<<<part03>>>
+
+=== 用戶檔案 {{value1}}: {{value2}} ===
+{{value3}}
+
+%% ▼ part04：有範例時送。{{DEFAULT_FEWSHOT_PROMPT_TEMPLATE}} = fewshot/example_intro.txt 的內容。
+<<<part04>>>
+
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 參考範例（用於理解輸出格式和結構）:
+{{CUSTOM_PROMPT_SEPARATOR}}
+{{DEFAULT_FEWSHOT_PROMPT_TEMPLATE}}
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+%% ▼ part05：每個範例檔一次：{{value1}} 序號，{{value2}} 檔名，{{value3}} 全文。範例放在專案的 fewshot/ 資料夾（example.feature、example_swagger.json、example_odg.dot）。
+<<<part05>>>
+
+=== 範例檔案 {{value1}}: {{value2}} ===
+{{value3}}
+
+%% ▼ part06：範例區塊結尾。
+<<<part06>>>
+
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+%% ▼ part07：有範例、有自訂指令時的最後指示。
+<<<part07>>>
+ 最終任務指導：
+現在，請根據上述範例模式的結構和格式，同時嚴格遵循前面提到的自定義指令，為前面提到的實際檔案生成對應的 Karate 測試案例。
+
+ 特別注意：
+- 自定義指令具有最高優先級
+- 範例僅供參考格式，請根據自定義指令調整內容
+- 如有衝突，以自定義指令為準
+
+%% ▼ part08：有範例、沒有自訂指令時的最後指示。
+<<<part08>>>
+ 最終任務指導：
+現在，請根據上述範例模式，為前面提到的實際檔案生成對應的 Karate 測試案例。
+
+%% ▼ part09：結尾分隔線。
+<<<part09>>>
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+
+%% ▼ part10：沒有範例、有自訂指令時送。
+<<<part10>>>
+
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 最終任務指導：
+請根據前面的自定義指令，為提供的檔案生成相應的 Karate 測試案例。
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+
+%% ▼ part11：（目前沒有程式呼叫）{{value2}} = 自訂指令。
+<<<part11>>>
+ 用戶自定義指令：
+{{CUSTOM_PROMPT_SEPARATOR}}
+{{value2}}
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+
+%% ▼ part12：（目前沒有程式呼叫）上傳檔案區塊開頭。
+<<<part12>>>
+ 需要處理的檔案：
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+%% ▼ part13：（目前沒有程式呼叫）上傳的每個檔案：{{value1}} 序號，{{value2}} 檔名，{{value3}} 全文。
+<<<part13>>>
+
+=== 檔案 {{value1}}: {{value2}} ===
+{{value3}}
+
+%% ▼ part14：（目前沒有程式呼叫）上傳檔案區塊結尾。
+<<<part14>>>
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+
+%% ▼ part15：（目前沒有程式呼叫）最後指示。
+<<<part15>>>
+ 請根據上述自定義指令處理提供的檔案。
+

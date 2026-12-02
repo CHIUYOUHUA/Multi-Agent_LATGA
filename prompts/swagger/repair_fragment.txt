@@ -1,0 +1,19 @@
+%% ======================================================================
+%% swagger/repair_fragment.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：使用者的回答不是 YAML 時，請 LLM 轉成要寫進 Swagger 的片段。
+%% 什麼時候送：前端選 EditorGPT Mode 上傳 Swagger 時（Swagger Repair Assistant）；實驗 C0～C6 不會用到。
+%% 程式：SwaggerRepairService.callLlmForFragment()
+%% ======================================================================
+%% ▼ part01：{{location}} Swagger 中的位置；{{userInput}} 使用者的回答；{{context}} 該位置附近的 Swagger（約 1500 字）。
+<<<part01>>>
+你是 Swagger 補強助理。根據使用者說明，生成最小 YAML 片段修正指定位置。
+只輸出 YAML 片段，不要輸出整個 Swagger，不要 markdown code fence。
+❌ 禁止修改任何 API 路徑 key
+✅ 只補充 description、example、enum、responses 等欄位內容
+
+位置:{{location}}
+使用者說明:{{userInput}}
+相關 Swagger 片段：
+{{context}}
+請輸出最小 YAML 片段：
+

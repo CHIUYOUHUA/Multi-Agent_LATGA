@@ -1,0 +1,30 @@
+%% ======================================================================
+%% swagger/editor.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊的 EditorGPT 有自訂指令時，組合主要指示。
+%% 什麼時候送：只有直接呼叫 API（mode=editorgpt）時；前端的 EditorGPT Mode 改用 swagger/repair_*.txt。實驗 C0～C6 不會用到。
+%% 程式：EditorGPT.buildInitialPromptWithCustom()（part01）、buildAnalysisPromptWithCustom()（part02）
+%% ======================================================================
+%% ▼ part01：{{DEFAULT_PROMPT}} = swagger/editor_default.txt；{{value2}} = 自訂指令；{{CUSTOM_PROMPT_SEPARATOR}} 分隔線。
+<<<part01>>>
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 用戶自定義 Swagger 分析要求（優先級：最高）:
+{{CUSTOM_PROMPT_SEPARATOR}}
+{{value2}}
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 重要提醒：在執行以下 Swagger 分析時，請特別注意並優先滿足上述自定義要求。
+自定義要求的優先級高於標準分析流程，如有衝突請以自定義要求為準。
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+{{DEFAULT_PROMPT}}
+%% ▼ part02：{{ANALYSIS_PROMPT}} = swagger/editor_analysis.txt；{{value2}} = 自訂指令；{{CUSTOM_PROMPT_SEPARATOR}} 分隔線。
+<<<part02>>>
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 用戶自定義深入分析要求（優先級：最高）:
+{{CUSTOM_PROMPT_SEPARATOR}}
+{{value2}}
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 關鍵指示：在執行以下深入分析時，請嚴格遵循上述自定義要求。
+確保生成的 Swagger 內容完全符合用戶的特殊需求，但不可新增或刪除 endpoint。
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+{{ANALYSIS_PROMPT}}

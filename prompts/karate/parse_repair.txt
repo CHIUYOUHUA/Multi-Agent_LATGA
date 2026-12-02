@@ -1,0 +1,25 @@
+%% ======================================================================
+%% karate/parse_repair.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：A 線骨架在 Karate dry-run 解析失敗（整份腳本跑不了）時，請 LLM 修整份腳本。
+%% 什麼時候送：A 線 Agent 關（C1、C3、C4）而且程式修不好才送；A 線 Agent 開（C2、C5/C6）改由 Agent ②③④ 處理。
+%% 程式：KarateGeneratorGPT.fixParseErrors()
+%% ======================================================================
+%% ▼ part01：任務說明（固定文字）。
+<<<part01>>>
+下面的 Karate 腳本無法解析，請修正語法錯誤，保留所有 Scenario 和 Examples 的值。
+只回傳完整的 Karate feature 腳本，不加任何解釋。
+
+【解析錯誤】
+
+%% ▼ part02：每個錯誤一次。{{value1}} = Karate dry-run 的解析錯誤訊息（整理過）。
+<<<part02>>>
+{{value1}}
+
+%% ▼ part03：{{content}} = 目前的整份骨架腳本（.feature）。
+<<<part03>>>
+
+【腳本】
+```karate
+{{content}}
+```
+

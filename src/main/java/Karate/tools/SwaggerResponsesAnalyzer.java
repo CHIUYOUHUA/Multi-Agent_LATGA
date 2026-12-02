@@ -27,7 +27,7 @@ public class SwaggerResponsesAnalyzer {
 
     public static class AnalysisIssue {
         public final String scenarioName;
-        public final String endpoint;       // "GET /breed/{breed}/images"
+        public final String endpoint;       // "GET /resources/{id}/images"
         public final String type;           // "MissingStatusCode" / "UndefinedStatusCode"
         public final String description;
         public final List<Integer> swaggerStatusCodes;   // Swagger 定義的合法 codes
@@ -88,7 +88,7 @@ public class SwaggerResponsesAnalyzer {
 
     /**
      * 從 Swagger 文件提取每個端點的 responses status codes。
-     * 回傳格式：Map<"GET /breed/{breed}/images", [200, 404]>
+     * 回傳格式：Map<"GET /resources/{id}/images", [200, 404]>
      */
     private Map<String, List<Integer>> extractSwaggerResponses(String swaggerContent) {
         Map<String, List<Integer>> result = new LinkedHashMap<>();

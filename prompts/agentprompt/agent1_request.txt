@@ -1,0 +1,40 @@
+%% ======================================================================
+%% agentprompt/agent1_request.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：Agent ① 每個端點的 user message（system message 是 agent1_param_design.txt）。
+%% 什麼時候送：和 agent1_param_design 一起（C3、C5/C6）。
+%% 程式：ParamAgent.buildRequest()
+%% ======================================================================
+%% ▼ task：{{key}} = 上傳的 Swagger 檔（例如 openapi.json）裡這個端點的「方法 路徑」。
+<<<task>>>
+請設計端點 {{key}} 的測試參數。
+%% ▼ summary：{{summary}} = Swagger 這個端點的 summary；沒寫就不送。
+<<<summary>>>
+端點說明：{{summary}}
+%% ▼ discover：Swagger 沒列任何參數時才送；送這段後，後面幾段都不送。
+<<<discover>>>
+
+Swagger 沒有列出這個端點的參數。用 probeRequest 試探，有依據才用 declareParam 提出；沒有依據就不要提出，直接結束，也不需要 submitRows。
+
+%% ▼ goal：有參數時送（固定文字）。
+<<<goal>>>
+
+目標：每個參數都有正常值、上下邊界、邊界外和異常值；這些程式都算好了，你只需要判斷候選值合不合語意，每個參數最多補一個更像真實資料的正常值和一個異常值。
+
+%% ▼ user_rules：{{value}} = 問答後使用者確認的規則（interactive/enriched_prompt 組出來的）；沒開問答不送。
+<<<user_rules>>>
+
+【使用者確認的規則（最高優先）】
+{{value}}
+
+%% ▼ real_values：{{value}} = 依使用者規則向真實 API 查到的合法值；沒開問答不送。
+<<<real_values>>>
+
+【已經從真實 API 取得的合法值】
+{{value}}
+
+%% ▼ custom：{{value}} = 前端 Customed Prompt 的內容；沒填就不送。
+<<<custom>>>
+
+【使用者附加指令】
+{{value}}
+

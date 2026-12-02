@@ -1,0 +1,122 @@
+%% ======================================================================
+%% karate/scenario_fix.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：A 線骨架有個別 Scenario 語法錯，或和 Swagger 不符，程式修不好時，請 LLM 只修那些 Scenario。
+%% 什麼時候送：A 線 Agent 關（C1、C3、C4）而且程式修不好才送；A 線 Agent 開時改由 Agent ②③④ 處理。
+%% 程式：ScenarioLLMFixer.buildFixPrompt()（KarateGeneratorGPT.fixProblems 呼叫）
+%% ======================================================================
+%% ▼ part01：開頭（固定文字）。
+<<<part01>>>
+【⚠️ 最高優先規則 0：Examples 行數與測試資料必須完整保留】
+
+修正語法錯誤時，絕對不可減少 Examples 的資料行數，也不可刪除測試資料。
+以下是每個需要修正的 Scenario 的原始 Examples 行數，修正後必須維持相同數量：
+
+%% ▼ part02：每個要修的 Scenario 一次。{{value1}} = Scenario 名稱，{{rowCount}} = 它原本 Examples 的資料列數。
+<<<part02>>>
+  - Scenario '{{value1}}'：Examples 資料行數 = {{rowCount}} 行，修正後必須保留 {{rowCount}} 行
+
+%% ▼ part03：固定文字。
+<<<part03>>>
+
+❌ 禁止因為「死碼移除」或任何其他理由刪減 Examples 的資料行數
+❌ 禁止把 Scenario Outline 改為普通 Scenario（除非原本就是 0 行 Examples）
+✅ 只修正語法錯誤（path 寫法、斷言方向、步驟順序），不動 Examples 的值和行數
+
+【最高優先規則：根據等價劃分分類決定斷言方向，共三類】
+
+等價劃分六種測試案例對應的斷言（只有三種合法寫法）：
+
+類型 1 - 正向（名稱含 valid / positive / success）：
+  Then match [200, 201, 202, 204] contains responseStatus
+  - valid middle value：有效中間值
+  - valid maximum value：有效最大邊界
+  - valid minimum value：有效最小邊界
+
+類型 2 - 4xx 負向（名稱含 invalid / negative / fail / below / above / not conforming）：
+  Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  - invalid above maximum：超出最大值（輸入格式錯誤，API 拒絕）
+  - invalid below minimum：低於最小值（輸入格式錯誤，API 拒絕）
+  - invalid not conforming：格式不符（輸入格式錯誤，API 拒絕）
+
+類型 3 - 5xx 負向（伺服器端錯誤，名稱含 server error / 5xx）：
+  Then match [500, 502, 503] contains responseStatus
+  - 伺服器內部錯誤，與輸入值無關
+
+判斷規則：
+  名稱含 invalid / error / fail -> 優先判斷為 4xx（客戶端輸入錯誤）
+  名稱含 server error / internal error -> 判斷為 5xx
+  不確定 4xx 還是 5xx -> 用 4xx
+
+[X] 名稱含 invalid 的 Scenario 絕對禁止用 match [200, 201, 202, 204]
+[X] 禁止混合（match [200, 404]）/ 部分集合（match [400, 404]）/ 單一 code（Then status 200）
+[X] Scenario 名稱不可修改，只改步驟行和 Examples
+
+請修正以下 Karate Scenarios 的錯誤：
+
+【錯誤摘要】
+
+%% ▼ part04：{{value1}} = 要修的 Scenario 名稱。
+<<<part04>>>
+[X] Scenario '{{value1}}':
+
+%% ▼ part05：{{problem}} = 程式找到的問題（語法檢查，或和 Swagger 比對的結果）。
+<<<part05>>>
+   - {{problem}}
+
+%% ▼ part06：{{value1}} = 一個沒問題的 Scenario 全文，給 LLM 當範例；沒有就不送。
+<<<part06>>>
+
+【正確的 Scenario 範例】
+```karate
+{{value1}}
+```
+
+%% ▼ part07：{{value1}} = 上傳的 Swagger 檔（例如 openapi.json）全文的前 5000 字。
+<<<part07>>>
+
+【API 規範（Swagger）】
+```json
+{{value1}}
+%% ▼ part08：Swagger 超過 5000 字才送（提醒後面被截掉）。
+<<<part08>>>
+
+... (truncated)
+
+%% ▼ part09：Swagger 區塊結尾。
+<<<part09>>>
+```
+
+%% ▼ part10：要修的 Scenario 區塊標題。
+<<<part10>>>
+
+【請修正以下 Scenarios】
+
+
+%% ▼ part11：每個要修的 Scenario 一次。{{value1}} = 名稱，{{value2}} = 這個 Scenario 目前的全文。
+<<<part11>>>
+## {{value1}}
+```karate
+{{value2}}
+```
+
+
+%% ▼ part12：{{value1}} = karate/scenario_fix_rules.txt 的內容（修正規則）。
+<<<part12>>>
+{{value1}}
+【輸出要求】
+1. Scenario 名稱一字不動，只改步驟行和 Examples
+2. 死碼移除（⚠️ 限制：只移除真正未被引用的『欄位』，絕不減少資料行數）：
+   - Examples 某一欄沒有被任何步驟引用 → 只刪除這一欄（header 和每一行裡對應的值），保留其他欄和所有資料行
+   - 『所有欄位都未被引用』且 Examples 行數 > 0 → 不可改為普通 Scenario，改為：
+     (a) 在 path 步驟加入 <param> 引用，或 (b) 把多餘的 Outline 欄位去掉但保留資料行
+   - 禁止以死碼為由把 Scenario Outline 縮減為只有 1 行 Examples 或改成普通 Scenario
+3. 根據等價劃分分類決定斷言方向（三類）：
+   valid middle / valid maximum / valid minimum -> 正向 -> match [200, 201, 202, 204]
+   invalid above / invalid below / invalid not conforming -> 4xx -> match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431]
+   server error / 伺服器端錯誤 -> 5xx -> match [500, 502, 503]
+   不確定 4xx 或 5xx -> 用 4xx
+   不得出現任何其他形式（單一 code / 部分集合 / 混合不同類型）
+4. 不要添加任何解釋或 markdown 標記
+5. ✅ 最終自我檢查：對照本 prompt 開頭列出的各 Scenario 原始 Examples 行數，
+   確認輸出的每個 Scenario 的 Examples 資料行數與原始相同，不得減少
+

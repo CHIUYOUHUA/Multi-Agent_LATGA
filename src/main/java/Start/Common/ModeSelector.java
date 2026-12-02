@@ -76,8 +76,8 @@ public class ModeSelector {
         System.out.println("    退出程式");
         System.out.println();
         System.out.println(" 模式差異：");
-        System.out.println("   • structural：適用於 API 文檔檔案 (JSON/YAML)，使用 structural_prompt.txt");
-        System.out.println("   • Dynamic：適用於前端程式碼和行為分析檔案 (所有格式)，使用 dynamic_prompt.txt");
+        System.out.println("   • structural：適用於 API 文檔檔案 (JSON/YAML)，使用 Structural_prompt.txt");
+        System.out.println("   • Dynamic：適用於前端程式碼和行為分析檔案 (所有格式)，使用 Behavioral_prompt.txt");
         System.out.println("   • 輸入 'help' 查看詳細說明");
         System.out.println();
     }
@@ -93,14 +93,14 @@ public class ModeSelector {
             case "structural":
                 System.out.println("   📄 支援檔案：Swagger/OpenAPI 文檔 (.json, .yaml, .yml)");
                 System.out.println("   🎯 用途：生成基於 API 規格的測試案例");
-                System.out.println("   📝 Prompt：使用 prompts/structural_prompt.txt");
+                System.out.println("   📝 Prompt：使用 prompts/karate/Structural_prompt.txt");
                 System.out.println("   🔧 特點：靜態分析，基於 API 端點生成測試");
                 break;
 
             case "dynamic":
                 System.out.println("   📄 支援檔案：前端程式碼、需求文件 (所有格式)");
                 System.out.println("   🎯 用途：基於用戶行為和前端互動生成動態測試");
-                System.out.println("   📝 Prompt：使用 prompts/dynamic_prompt.txt");
+                System.out.println("   📝 Prompt：使用 prompts/karate/Behavioral_prompt.txt");
                 System.out.println("   🔧 特點：動態分析，包含用戶互動流程");
                 break;
         }

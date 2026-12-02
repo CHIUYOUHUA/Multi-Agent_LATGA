@@ -1,0 +1,51 @@
+%% ======================================================================
+%% swagger/completeness_questions.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：把完整性問題變成題目。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（SwaggerCompletenessChecker 沒有被建立）。
+%% 程式：SwaggerCompletenessChecker.generateInteractiveSwaggerQuestions()
+%% ======================================================================
+%% ▼ part01：每個問題：{{n}} {{iss_severity}} {{iss_location}} {{iss_description}}。
+<<<part01>>>
+SWG{{n}} [{{iss_severity}}] {{iss_location}} — {{iss_description}}
+
+%% ▼ part02：{{value1}} = 修改建議。
+<<<part02>>>
+  LLM建議: {{value1}}
+
+%% ▼ part03：{{ctx}} Swagger 片段，{{issueSb}} 問題清單。
+<<<part03>>>
+你是 Swagger/OpenAPI 文件補強助理。以下是 Swagger 文件中發現的完整性問題，
+請為每個問題生成一道使用者確認問題和 2~3 個選項（含 YAML 片段）。
+
+【絕對禁止事項 — 生成 YAML 片段時必須嚴格遵守】
+❌ 禁止修改任何 API 路徑 key
+❌ 禁止刪除任何 endpoint 或 HTTP method（get/post 等）
+❌ 禁止輸出整個 Swagger 文件或 paths 區塊
+✅ 只允許輸出 responses、parameters 欄位內的 description、example、schema 等最小片段
+
+【Swagger 文件片段（上下文）】
+{{ctx}}
+【問題清單】
+{{issueSb}}
+【輸出格式規則】
+1. 每個問題輸出一組區塊：
+   QUESTION§§SWGx§§問題文字（說明要補充什麼）§§提示（可以是具體建議）
+   OPT§§SWGx§§camelCaseValue§§顯示給使用者的說明§§YAML片段（\n 代表換行）
+   OPT§§SWGx§§camelCaseValue§§顯示給使用者的說明§§YAML片段
+   OPT§§SWGx§§skipThisIssue§§跳過此問題（保持原始 Swagger）§§
+
+2. YAML片段規則：
+   - 只輸出最小片段（例如只補 responses 的 404/422 定義），不要輸出整個 endpoint
+   - 換行用 \n 表示（不是真正的換行）
+   - 例如：      '404':\n        description: Resource not found\n      '422':\n        description: Validation error
+
+3. 每個問題必須有「skipThisIssue」選項（最後一個）
+
+【範例輸出】
+QUESTION§§SWG1§§GET /users/{id} 缺少錯誤回應，請確認此 API 的錯誤狀態碼？§§選擇最符合實際行為的選項
+OPT§§SWG1§§add404only§§只補 404（資源不存在）§§      '404':\n        description: Resource not found
+OPT§§SWG1§§add400and404§§補 400 + 404（格式錯誤 + 找不到）§§      '400':\n        description: Bad request\n      '404':\n        description: Not found
+OPT§§SWG1§§skipThisIssue§§跳過（保持原始）§§
+
+【現在請輸出所有問題，每個 SWGx 一個區塊】
+

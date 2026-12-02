@@ -56,20 +56,20 @@ import java.util.regex.*;
  *
  * Bug 修正清單 v1.4（新增）：
  *   ✅ Fix11 extractKarateEndpoints 補上路徑開頭斜線：
- *            LLM 生成的 path 可能省略開頭的 /（如 'breeds/image/random'），
- *            而 Swagger 定義都帶有 /（如 '/breeds/image/random'）。
+ *            LLM 生成的 path 可能省略開頭的 /（如 'resources/latest'），
+ *            而 Swagger 定義都帶有 /（如 '/resources/latest'）。
  *            修正為提取後若不以 / 開頭，自動補上 /，確保比對一致。
  *
  *   ✅ Fix12 extractKarateEndpoints 支持多段 path 拼接語法：
- *            Karate 支援 Given path 'breed', <breed>, 'images' 這種多段寫法，
- *            原版只用單一 path\\s+['"]([^'"]+)['"] 只能抓到第一段 'breed'，
- *            導致路徑被截斷為 'breed' 而非 '/breed/{breed}/images'。
+ *            Karate 支援 Given path 'resource', <id>, 'images' 這種多段寫法，
+ *            原版只用單一 path\\s+['"]([^'"]+)['"] 只能抓到第一段 'resource'，
+ *            導致路徑被截斷為 'resource' 而非 '/resources/{id}/images'。
  *            修正為：
  *            1. 優先嘗試多段格式，把所有段以 / 拼接
  *            2. 每段如果是 <param> 或變數名，替換為 {param} 格式供比對
  *   ✅ Fix13 偵測 path 語句中的裸識別符（未加引號的固定路徑段）：
- *            Karate 的 path 語句中，固定路徑段必須加引號，例如 'breed'。
- *            若寫成裸識別符 breed（不加引號），Karate 會把它當成變數，
+ *            Karate 的 path 語句中，固定路徑段必須加引號，例如 'resource'。
+ *            若寫成裸識別符 resource（不加引號），Karate 會把它當成變數，
  *            若該變數未定義則執行時會出錯，但 Fix12 拼接時仍能比對 Swagger。
  *            修正為：在 validate() 中加入 validatePathSyntax()，
  *            掃描每個 Scenario 的 path 行，若發現裸識別符固定段，
@@ -134,63 +134,38 @@ public class SwaggerBasedValidator {
             return new ValidationResult(issues, new CoverageInfo(0, 0, new ArrayList<>()));
         }
 
-        // 1. 從 Swagger 提取所有 endpoints
-        Set<String> swaggerEndpoints = extractSwaggerEndpoints(swaggerContent);
+        // 1. 規格解析不了就不判斷：不能因此把每個端點都報成「不在 Swagger 中」
+        SwaggerSpec spec = SwaggerSpec.parse(swaggerContent);
+        if (!spec.isValid()) {
+            return new ValidationResult(issues, new CoverageInfo(0, 0, new ArrayList<>()));
+        }
 
-        // 2. 從 Karate 腳本提取使用的 endpoints
-        Map<Integer, List<ScenarioEndpoint>> karateEndpoints = extractKarateEndpoints(karateScript);
-
-        // 3. 驗證每個 Karate endpoint 是否在 Swagger 中（只檢查路徑，不檢查 status code）
-        for (Map.Entry<Integer, List<ScenarioEndpoint>> entry : karateEndpoints.entrySet()) {
-            int scenarioIdx = entry.getKey();
-            for (ScenarioEndpoint endpoint : entry.getValue()) {
-                if (!isEndpointInSwagger(endpoint.endpoint, swaggerEndpoints)) {
-                    issues.add(new ValidationIssue(
-                            scenarioIdx,
-                            endpoint.scenarioName,
-                            "URL不在Swagger中",
-                            "端點 '" + endpoint.endpoint + "' 不在 Swagger 規格中"
-                    ));
-                }
+        // 2. 驗證腳本的每次呼叫都對得上 Swagger 的端點（方法 + 路徑）
+        Set<String> covered = new HashSet<>();
+        for (ScriptCalls.Call call : ScriptCalls.parse(karateScript)) {
+            SwaggerSpec.Endpoint ep = spec.matchEndpoint(call.method(), call.path());
+            if (ep != null) {
+                covered.add(ep.key);
+            } else {
+                issues.add(new ValidationIssue(
+                        call.scenarioIndex(),
+                        call.scenarioName(),
+                        "URL不在Swagger中",
+                        "端點 '" + call.endpoint() + "' 不在 Swagger 規格中"
+                ));
             }
         }
 
-        // 4. 檢查 path 語句中的裸識別符（未加引號的固定路徑段）
-        List<ValidationIssue> pathSyntaxIssues = validatePathSyntax(karateScript);
-        issues.addAll(pathSyntaxIssues);
+        // 3. 檢查 path 語句中的裸識別符（未加引號的固定路徑段）
+        issues.addAll(validatePathSyntax(karateScript));
 
         // 覆蓋率計算
-        List<ScenarioEndpoint> allKarateEndpoints = new ArrayList<>();
-        for (List<ScenarioEndpoint> list : karateEndpoints.values()) {
-            allKarateEndpoints.addAll(list);
-        }
-
-        Set<String> coveredSwaggerEndpoints = new HashSet<>();
-        for (String swaggerEp : swaggerEndpoints) {
-            for (ScenarioEndpoint karateEp : allKarateEndpoints) {
-                String[] swParts = swaggerEp.split(" ", 2);
-                String[] kaParts = karateEp.endpoint.split(" ", 2);
-                if (swParts.length == 2 && kaParts.length == 2
-                        && swParts[0].equals(kaParts[0])
-                        && pathsMatch(kaParts[1], swParts[1])) {
-                    coveredSwaggerEndpoints.add(swaggerEp);
-                    break;
-                }
-            }
-        }
-
         List<String> uncovered = new ArrayList<>();
-        for (String swaggerEndpoint : swaggerEndpoints) {
-            if (!coveredSwaggerEndpoints.contains(swaggerEndpoint)) {
-                uncovered.add(swaggerEndpoint);
-            }
+        for (String key : spec.endpointKeys()) {
+            if (!covered.contains(key)) uncovered.add(key);
         }
 
-        CoverageInfo coverage = new CoverageInfo(
-                swaggerEndpoints.size(),
-                coveredSwaggerEndpoints.size(),
-                uncovered
-        );
+        CoverageInfo coverage = new CoverageInfo(spec.endpointKeys().size(), covered.size(), uncovered);
 
         return new ValidationResult(issues, coverage);
     }
@@ -203,7 +178,7 @@ public class SwaggerBasedValidator {
      * 解析 Swagger 中每個 endpoint 的合法 response codes。
      * 支援 JSON 和 YAML 兩種格式。
      *
-     * 回傳格式：Map<"GET /api/v3/LongWeekend/{year}/{countryCode}", {200, 400, 404}>
+     * 回傳格式：Map<"GET /api/v3/resources/{kind}/{code}", {200, 400, 404}>
      *
      * 使用與 extractSwaggerEndpoints 相同的 scanTarget 策略，
      * 在 paths 區塊內定位每個 path → method → responses → status codes。
@@ -467,7 +442,7 @@ public class SwaggerBasedValidator {
 
     /**
      * 在 responseCodesMap 中找出與 karateEndpoint 匹配的合法 status codes。
-     * 需要路徑參數匹配（/api/v3/{year} 匹配 /api/v3/2023 等）。
+     * 需要路徑參數匹配（/api/v3/{id} 匹配 /api/v3/1 等）。
      */
     private Set<Integer> findValidCodes(String karateEndpoint,
                                         Map<String, Set<Integer>> responseCodesMap,
@@ -501,17 +476,17 @@ public class SwaggerBasedValidator {
      * 偵測 Karate 腳本中 path 語句的裸識別符問題。
      *
      * 問題描述：
-     *   Given path breed, <breed>, 'images'
-     *              ↑ breed 沒有引號，Karate 把它當成變數，若未定義就會出錯。
+     *   Given path resource, <id>, 'images'
+     *              ↑ resource 沒有引號，Karate 把它當成變數，若未定義就會出錯。
      *   正確寫法：
-     *   Given path 'breed', <breed>, 'images'
+     *   Given path 'resource', <id>, 'images'
      *              ↑ 加上引號才是固定字串
      *
      * 判斷規則（多段語法下）：
      *   每段用逗號分隔後，若某段既不是引號字串、也不是 <param>、
      *   也不是合法的 Karate 變數（已用 def 定義），就回報錯誤。
      *
-     * 注意：單段語法（如 Given path '/breeds/list/all'）不會觸發此檢查。
+     * 注意：單段語法（如 Given path '/resources/list'）不會觸發此檢查。
      */
     private List<ValidationIssue> validatePathSyntax(String karateScript) {
         List<ValidationIssue> issues = new ArrayList<>();
@@ -527,10 +502,9 @@ public class SwaggerBasedValidator {
             for (String line : scenario.split("\\R")) {
                 String trimmed = line.trim();
 
-                // 只檢查 path 行
-                if (!trimmed.matches(".*\\bpath\\b.*")) continue;
-
-                Matcher lineMatch = Pattern.compile("\\bpath\\b\\s+(.+)$").matcher(trimmed);
+                // 只檢查 path 步驟（標題或註解裡出現 path 這個字不算）
+                Matcher lineMatch = Pattern.compile(
+                        "^(?:Given|When|Then|And|But|\\*)\\s+path\\s+(.+)$").matcher(trimmed);
                 if (!lineMatch.find()) continue;
 
                 String afterPath = lineMatch.group(1).trim();
@@ -573,9 +547,9 @@ public class SwaggerBasedValidator {
 
                 } else {
                     // ── 單段語法：整段必須是引號字串或已定義變數 ──
-                    // ✅ Fix13 擴充：Given path /breeds/list/all  ← 沒引號也要報錯
+                    // ✅ Fix13 擴充：Given path /resources/list  ← 沒引號也要報錯
 
-                    // 合法：引號字串，如 '/breeds/list/all' 或 "breeds/list/all"
+                    // 合法：引號字串，如 '/resources/list' 或 "resources/list"
                     if (afterPath.matches("^['\"].*['\"]$")) continue;
 
                     // 合法：已定義的變數，如 * def myPath = '/api/users'
@@ -583,6 +557,9 @@ public class SwaggerBasedValidator {
 
                     // 合法：<param> 單段（罕見但允許）
                     if (afterPath.matches("^<[^>]+>$")) continue;
+
+                    // 合法：串接呼叫用前一個回應的值（* def id = response.id / path '/a/' + id）
+                    if (isConcatOfDefinedVars(afterPath, definedVars)) continue;
 
                     // 其他情況（裸路徑字串、裸識別符）→ 問題
                     issues.add(new ValidationIssue(
@@ -600,17 +577,27 @@ public class SwaggerBasedValidator {
         return issues;
     }
 
+    private boolean isConcatOfDefinedVars(String expr, Set<String> definedVars) {
+        if (!expr.contains("+")) return false;
+        for (String raw : expr.split("\\+")) {
+            String token = raw.trim();
+            if (token.matches("^['\"].*['\"]$") || definedVars.contains(token)) continue;
+            return false;
+        }
+        return true;
+    }
+
     /**
      * 從 Karate 腳本中收集所有用 def 定義的變數名。
      * 這些變數在 path 中作為裸識別符是合法的（已定義的變數引用）。
      *
      * 例如：
-     *   * def maxBreed = 'averylongbreed'
-     *   Given path 'breed', maxBreed, 'images'   ← maxBreed 是合法引用
+     *   * def maxId = 'averylongid'
+     *   Given path 'resource', maxId, 'images'   ← maxId 是合法引用
      */
     private Set<String> extractDefinedVars(String karateScript) {
         Set<String> vars = new HashSet<>();
-        Pattern defPattern = Pattern.compile("^\\s*\\*?\\s*def\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*=",
+        Pattern defPattern = Pattern.compile("^\\s*(?:Given\\s+|When\\s+|Then\\s+|And\\s+|But\\s+|\\*\\s*)?def\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*=",
                 Pattern.MULTILINE);
         Matcher m = defPattern.matcher(karateScript);
         while (m.find()) {
@@ -739,153 +726,16 @@ public class SwaggerBasedValidator {
         return headers;
     }
 
-    // ════════════════════════════════════════════════════════════════════════
-    // 輔助類別
-    // ════════════════════════════════════════════════════════════════════════
-
-    private static class ScenarioEndpoint {
-        String scenarioName;
-        String endpoint;  // 格式：GET /api/users
-
-        ScenarioEndpoint(String name, String endpoint) {
-            this.scenarioName = name;
-            this.endpoint = endpoint;
-        }
-    }
-
-    // ════════════════════════════════════════════════════════════════════════
-    // 提取方法
-    // ════════════════════════════════════════════════════════════════════════
-
-    /**
-     * 從 Swagger 提取所有 endpoints
-     *
-     * ✅ Fix2：只在 "paths" 區塊內掃描路徑
-     * ✅ Fix3：method 比對視窗 3000 字元
-     * ✅ Fix6：第二步定位和截取也改用 scanTarget
-     * ✅ Fix9：路徑正則擴充支持 . ~ % + 等特殊字元
-     */
-    private Set<String> extractSwaggerEndpoints(String swaggerContent) {
-        Set<String> endpoints = new HashSet<>();
-
-        // 定位 "paths" 區塊起點（JSON 或 YAML 均支援）
-        int pathsStart = -1;
-        Matcher pathsM = Pattern.compile("\"paths\"\\s*:\\s*\\{|^paths\\s*:", Pattern.MULTILINE)
-                .matcher(swaggerContent);
-        if (pathsM.find()) {
-            pathsStart = pathsM.end();
-        }
-
-        // 沒找到 paths 區塊 → fallback 掃全文（Swagger 2.x 部分格式相容）
-        String scanTarget = (pathsStart > 0)
-                ? swaggerContent.substring(pathsStart)
-                : swaggerContent;
-
-        // ✅ Fix9：擴充路徑正則，支持 . ~ % + 等 URI 特殊字元
-        // 原版：/[a-zA-Z0-9/_{}\\-]*
-        // 新版：/[a-zA-Z0-9/_{}\\-\\.~%+]*
-        Pattern pathPattern = Pattern.compile("['\"]?(/[a-zA-Z0-9/_{}\\-\\.~%+]*)['\"]?\\s*:");
-        Matcher pathMatcher = pathPattern.matcher(scanTarget);
-
-        List<String> paths = new ArrayList<>();
-        while (pathMatcher.find()) {
-            String path = pathMatcher.group(1);
-            if (path.startsWith("/") && path.length() > 1) {
-                paths.add(path);
-            }
-        }
-
-        // 對每個路徑，找出支援的 HTTP 方法
-        // ✅ Fix6：定位路徑位置和截取視窗都改用 scanTarget
-        String[] methods = {"get", "post", "put", "delete", "patch"};
-
-        for (String path : paths) {
-            int pathIndex = scanTarget.indexOf("\"" + path + "\"");
-            if (pathIndex == -1) pathIndex = scanTarget.indexOf("'" + path + "'");
-            if (pathIndex == -1) {
-                // YAML 格式：path 不帶引號
-                Pattern yamlPath = Pattern.compile("^\\s*" + Pattern.quote(path) + "\\s*:", Pattern.MULTILINE);
-                Matcher ym = yamlPath.matcher(scanTarget);
-                if (ym.find()) pathIndex = ym.start();
-            }
-            if (pathIndex == -1) continue;
-
-            // ✅ Fix3：視窗 3000 字元（Fix6：基準改為 scanTarget）
-            int endIndex = Math.min(pathIndex + 3000, scanTarget.length());
-            String pathBlock = scanTarget.substring(pathIndex, endIndex);
-
-            for (String method : methods) {
-                if (pathBlock.matches("(?s).*['\"]?" + method + "['\"]?\\s*:.*")) {
-                    endpoints.add(method.toUpperCase() + " " + path);
-                }
-            }
-        }
-
-        return endpoints;
-    }
-
-    /**
-     * 從 Karate 腳本提取 endpoints
-     *
-     * ✅ Fix7：改為 Map<Integer, List<ScenarioEndpoint>>，支援同一 Scenario 多個 API 呼叫。
-     * ✅ Fix11：路徑自動補上開頭斜線。
-     * ✅ Fix12：支援多段 path 拼接語法。
-     */
-    private Map<Integer, List<ScenarioEndpoint>> extractKarateEndpoints(String karateScript) {
-        Map<Integer, List<ScenarioEndpoint>> endpoints = new HashMap<>();
-
-        List<String> scenarios = splitScenarios(karateScript);
-
-        for (int i = 0; i < scenarios.size(); i++) {
-            String scenario = scenarios.get(i);
-            String scenarioName = extractScenarioName(scenario);
-            List<ScenarioEndpoint> scenarioEndpoints = new ArrayList<>();
-
-            String method = null;
-            String path = null;
-
-            for (String line : scenario.split("\\R")) {
-                String trimmed = line.trim();
-
-                // 提取 method
-                if (trimmed.matches(".*method\\s+(get|post|put|delete|patch).*")) {
-                    Matcher methodMatcher = Pattern.compile("method\\s+(\\w+)").matcher(trimmed);
-                    if (methodMatcher.find()) {
-                        method = methodMatcher.group(1).toUpperCase();
-                    }
-                }
-
-                // ✅ Fix12：支援多段 path 拼接語法
-                if (trimmed.matches(".*\\bpath\\b.*")) {
-                    path = extractKaratePath(trimmed);
-                }
-
-                // ✅ Fix7：method + path 湊齊就加入 List，不覆蓋
-                if (method != null && path != null) {
-                    scenarioEndpoints.add(new ScenarioEndpoint(scenarioName, method + " " + path));
-                    method = null;
-                    path = null;
-                }
-            }
-
-            if (!scenarioEndpoints.isEmpty()) {
-                endpoints.put(i, scenarioEndpoints);
-            }
-        }
-
-        return endpoints;
-    }
-
     /**
      * 從一行 Karate path 語句提取標準化路徑。
      *
      * ✅ Fix11：自動補上開頭斜線
-     *    LLM 可能省略開頭 /，如 'breeds/image/random'，
+     *    LLM 可能省略開頭 /，如 'resources/latest'，
      *    Swagger 定義都有 /，補上確保比對一致。
      *
      * ✅ Fix12：支援多段拼接語法
-     *    Karate 允許：Given path 'breed', <breed>, 'images'
-     *    或：          Given path breed, <breed>, 'images'（第一段是裸識別符）
+     *    Karate 允許：Given path 'resource', <id>, 'images'
+     *    或：          Given path resource, <id>, 'images'（第一段是裸識別符）
      *    原版只抓第一個引號段，修正為把所有段拼成完整路徑。
      *
      *    各段處理規則：
@@ -944,7 +794,7 @@ public class SwaggerBasedValidator {
                     continue;
                 }
 
-                // 裸識別符（變數名或固定段，如 breed）→ 直接拼入
+                // 裸識別符（變數名或固定段，如 resource）→ 直接拼入
                 if (seg.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
                     if (pathBuilder.length() > 0
                             && pathBuilder.charAt(pathBuilder.length() - 1) != '/') {
@@ -963,7 +813,7 @@ public class SwaggerBasedValidator {
             }
         }
 
-        // 單段：Given path '/breeds/list/all' 或 Given path 'breeds/list/all'
+        // 單段：Given path '/resources/list' 或 Given path 'resources/list'
         Matcher singleMatcher = Pattern.compile("^['\"]([^'\"]+)['\"]$").matcher(afterPath);
         if (singleMatcher.find()) {
             String result = singleMatcher.group(1);
@@ -987,35 +837,6 @@ public class SwaggerBasedValidator {
     // ════════════════════════════════════════════════════════════════════════
 
     /**
-     * 檢查 endpoint 是否在 Swagger 中
-     */
-    private boolean isEndpointInSwagger(String karateEndpoint, Set<String> swaggerEndpoints) {
-        if (swaggerEndpoints.contains(karateEndpoint)) {
-            return true;
-        }
-
-        String[] parts = karateEndpoint.split(" ", 2);
-        if (parts.length != 2) return false;
-
-        String method = parts[0];
-        String path = parts[1];
-
-        for (String swaggerEndpoint : swaggerEndpoints) {
-            String[] swaggerParts = swaggerEndpoint.split(" ", 2);
-            if (swaggerParts.length != 2) continue;
-
-            String swaggerMethod = swaggerParts[0];
-            String swaggerPath = swaggerParts[1];
-
-            if (method.equals(swaggerMethod) && pathsMatch(path, swaggerPath)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * 檢查路徑是否匹配
      *
      * ✅ Fix8：支持雙向參數匹配。
@@ -1026,9 +847,9 @@ public class SwaggerBasedValidator {
      *          只要任一方是參數，就認為匹配成功。
      *
      * 支持的匹配情況：
-     *   - Swagger {countryCode} vs Karate <countryCode> ✅
-     *   - Swagger {countryCode} vs Karate US ✅
-     *   - Swagger <countryCode> vs Karate {countryCode} ✅
+     *   - Swagger {code} vs Karate <code> ✅
+     *   - Swagger {code} vs Karate AB ✅
+     *   - Swagger <code> vs Karate {code} ✅
      *   - Swagger /users vs Karate /users ✅
      */
     private boolean pathsMatch(String actualPath, String templatePath) {

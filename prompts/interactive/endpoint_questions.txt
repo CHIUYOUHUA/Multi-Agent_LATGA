@@ -1,0 +1,71 @@
+%% ======================================================================
+%% interactive/endpoint_questions.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊版：依端點分組產生問題。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（現在的問答只用 global_questions.txt）。
+%% 程式：InteractiveValidator（run / runConsole / runEndpointGroupedQa，都沒有呼叫端）
+%% ======================================================================
+%% ▼ part01：{{qCountStr}} = 每個端點要問幾題。
+<<<part01>>>
+你是 API 測試設計專家。根據以下 Swagger 規格，為每個 API Endpoint 分別生成 {{qCountStr}} 個問題。
+目的：幫助確認每個 Endpoint 的等價劃分邊界值，決定要生成哪幾種 Scenario。
+
+【等價劃分原則】
+每個 Endpoint 最多生成三種獨立 Scenario（各自使用不同斷言，絕對不可混合）：
+  POSITIVE     → 合法輸入，斷言：match [200, 201, 202, 204] contains responseStatus
+  NEGATIVE_4XX → 用戶端錯誤，斷言：match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  NEGATIVE_5XX → 伺服器錯誤，斷言：match [500, 502, 503] contains responseStatus
+  ❌ 禁止在一個 Scenario 中混合 4xx 和 5xx
+
+【問題設計原則】
+  boundary 類：邊界值（min/max/臨界）
+  invalid 類：哪些輸入會觸發 4xx（格式錯誤 / 不存在 / 超出範圍）
+  server 類：是否存在會觸發 5xx 的情境
+  business 類：API 業務規則（空結果 204 vs 200、成功 201 vs 200 等）
+
+
+%% ▼ part02：{{pathsSummary}} = 從 Swagger 整理的路徑清單。
+<<<part02>>>
+[API Endpoint 列表（完整）]
+{{pathsSummary}}
+
+
+%% ▼ part03：{{snip}} = Swagger 全文前 6000 字。
+<<<part03>>>
+[Swagger 完整規格（供問題設計參考）]
+{{snip}}
+
+
+%% ▼ part04：{{odgContent}} = 上傳的 ODG 全文。
+<<<part04>>>
+[ODG 操作描述]
+{{odgContent}}
+
+
+%% ▼ part05：{{snip}} = 骨架腳本前 1500 字。
+<<<part05>>>
+[目前 Karate 腳本（參考用）]
+{{snip}}
+
+
+%% ▼ part06：輸出格式。
+<<<part06>>>
+[輸出格式] 針對【API Endpoint 列表】中的每一個 Endpoint 都要輸出一組，以 === 分隔：
+ENDPOINT|METHOD|/actual/path/{param}
+Q1|topic|問題文字|提示|OPT:值:說明:EP類型,...
+Q2|topic|問題文字|提示|OPT:值:說明:EP類型,...
+===
+EP 類型只能是：POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX
+OPT 欄可留空，但第 5 個 | 要保留（格式：Q1|topic|text|hint|）
+⚠️ 必須為每個 Endpoint 各自輸出一組，不能只輸出部分 Endpoint
+
+[輸出格式示意]
+ENDPOINT|GET|/{resourceType}/{resourceId}
+Q1|invalid|傳入不存在的 {resourceId} 時 API 回傳什麼狀態碼？|查看 Swagger responses|OPT:notFound:不存在→404:NEGATIVE_4XX,OPT:badFormat:格式錯誤→400:NEGATIVE_4XX
+Q2|boundary|{resourceId} 參數是否有長度或格式限制？|查看 Swagger schema|OPT:validMin:最短合法值:POSITIVE,OPT:tooLong:超過最大長度:NEGATIVE_4XX
+===
+ENDPOINT|GET|/resources
+Q1|business|此 Endpoint 結果為空時回傳 200（含空陣列）還是 204？||OPT:200:永遠200:POSITIVE,OPT:204:空時204:POSITIVE
+===
+
+現在請根據上方【API Endpoint 列表】，為每個 Endpoint 生成問題：
+

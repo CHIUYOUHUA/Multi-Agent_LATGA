@@ -1,0 +1,50 @@
+%% ======================================================================
+%% karate/ep_instruction.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：等價劃分的補充指示，接在使用者問答規則後面。
+%% 什麼時候送：只有前端 AI Test Design Assistant 開（ON）才送；實驗 C1～C6 都關問答，不會送。
+%% 程式：KarateGeneratorGPT.buildEquivalencePartitioningInstruction()；併進使用者規則後，隨 karate/runtime_repair 的 {{customPrompt}} 送出。
+%% ======================================================================
+%% ▼ part01：全部內容（固定文字）。
+<<<part01>>>
+
+
+【等價劃分 Examples 生成規則】
+
+根據使用者回答，為每個路徑參數建立以下等價類別：
+
+正向等價類（放入 valid Outline 的 Examples，斷言用 ① 正向全集）目標 5 筆以上：
+  EP1_valid_typical  ：典型合法值（使用者說「可以」的值）
+  EP2_valid_min      ：使用者確認的最小合法邊界
+  EP3_valid_max      ：使用者確認的最大合法邊界
+  EP4_valid_alt1     ：另一個合法的典型值
+  EP5_valid_alt2     ：再一個合法值（可為業務上常見值）
+
+4xx 負向等價類（放入 invalid Outline 的 Examples，斷言用 ② 4xx 全集）目標 5 筆以上：
+  EP6_invalid_above_max  ：超過使用者確認的最大值（純英文超長字串）
+  EP7_invalid_not_exist  ：不存在的資源（如 nonexistentitem、invalidname）
+  EP8_invalid_wrong_type ：類型錯誤（如數字字串 12345，若參數應為字母）
+  EP9_invalid_boundary   ：邊界值越界（剛好超出最大或低於最小）
+  EP10_invalid_logic     ：邏輯衝突（一列只違反一個規則，其他參數保持合法）
+
+5xx 負向等價類（放入 server error Outline，斷言用 ③ 5xx 全集）：
+  只在使用者明確說「API 可能回 5xx」時才生成此 Outline
+
+【路徑格式強制規定 - 等價劃分重新生成時同樣適用】
+  ✅ 正確：Given path '/api/v1/items/<itemId>'
+  ✅ 正確：Given path '/api/v1/orders/<orderId>/items/<itemId>'
+  ❌ 禁止：Given path '/api/v1/items', itemId  ← 逗號分隔
+  ❌ 禁止：Given path '/api/v1/items' + itemId  ← 字串串接
+
+【Examples 值的強制規定】
+  ✅ 值必須放得進表格和 '<x>'：英文字母、數字，以及 - _ . : @ 這些符號
+  ✅ 超長字串直接拼英文：averylongstringexceedingnormallimit
+  ❌ 不用寫：null、空字串、純空白、引號、注入字串。這些程式會另外產生
+  ❌ 禁止：任何 JS 運算式
+  ❌ 禁止：單引號包裹的值（'abc' 應寫為 abc）
+
+若使用者回答「不確定」：
+  正向：放 5 個典型合法值（若已取得真實 API 值則優先使用）
+  4xx 負向：放 5 個無效值，例如 nonexistentitem、invalidname、12345、toolongstringvalue、wrongformat
+  5xx 負向：省略，不生成（不確定就不測）
+
+

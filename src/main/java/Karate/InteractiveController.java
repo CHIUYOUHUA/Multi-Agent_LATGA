@@ -211,7 +211,7 @@ public class InteractiveController {
      * Body (JSON):
      * {
      *   "questionId": "Q2",
-     *   "answer": "不存在的 breed 回傳 404",
+     *   "answer": "不存在的 resource 回傳 404",
      *   "selectedOptions": ["not_exist_404"],         // 使用者勾選的選項 value（可多選）
      *   "epTypes": ["NEGATIVE_4XX"]                   // 使用者選定的 EP 類別（可多選）
      * }
@@ -413,9 +413,9 @@ public class InteractiveController {
      *   "allDone": false,
      *   "currentGroup": {
      *     "groupIndex": 0,
-     *     "endpointKey": "GET /breed/{breed}/images",
+     *     "endpointKey": "GET /resources/{id}/images",
      *     "method": "GET",
-     *     "path": "/breed/{breed}/images",
+     *     "path": "/resources/{id}/images",
      *     "totalGroups": 3,
      *     "questions": [{ "id":"Q1","topic":"...","text":"...","hint":"...","options":[...] }]
      *   }
@@ -494,7 +494,7 @@ public class InteractiveController {
      * {
      *   "groupIndex":      0,
      *   "questionId":      "Q1",
-     *   "answer":          "breed 名稱最長 30 字元",
+     *   "answer":          "resource 名稱最長 30 字元",
      *   "epTypes":         ["NEGATIVE_4XX"],
      *   "selectedOptions": ["toolong"]
      * }

@@ -1,0 +1,33 @@
+%% ======================================================================
+%% swagger/editor_analysis.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊的 EditorGPT 第二次呼叫的指示（分析第一次的結果）。
+%% 什麼時候送：只有直接呼叫 API（mode=editorgpt）時；前端的 EditorGPT Mode 改用 swagger/repair_*.txt。實驗 C0～C6 不會用到。
+%% 程式：EditorGPT.processSingleSwaggerFile()；有自訂指令時經由 swagger/editor.txt part02 的 {{ANALYSIS_PROMPT}}。
+%% ======================================================================
+針對剛才的 Swagger 文件，依序對每個 API 操作進行以下修正與補強，
+然後輸出修正後的完整 Swagger 文件：
+
+1. 修正與補充 enum 值：
+   - 若 parameter 或 property 語意上明顯是有限集合（如狀態、類型、角色），
+     但缺少 enum，請根據 description 或命名推斷並補上合理的 enum 陣列
+   - 若已有 enum 但值有明顯錯誤（拼錯、格式不一致），請修正
+
+2. 補充 example 值：
+   - 為每個 parameter 和 requestBody schema property 補上 example
+   - example 必須符合該欄位的 type、format、enum 約束，且是真實合理的值
+   - 已有合理 example 的不修改
+
+3. 補充缺少的 description：
+   - 若 parameter 或 property 缺少 description，根據命名和 type 補上簡短說明
+   - 已有 description 的不修改
+
+4. 不做以下事情：
+   - 不做等價劃分，不生成邊界值或 valid/invalid 測試資料
+   - 不新增或刪除 endpoint
+   - 不修改 path、method、response schema 結構
+
+輸出要求：
+- 輸出完整修正後的 Swagger（JSON 或 YAML，與原始格式相同）
+- 以 ```json 或 ```yaml 包裹
+- 只輸出 Swagger 本體，不要任何說明文字
+

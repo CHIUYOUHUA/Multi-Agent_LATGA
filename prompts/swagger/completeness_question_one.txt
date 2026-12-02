@@ -1,0 +1,35 @@
+%% ======================================================================
+%% swagger/completeness_question_one.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：針對單一問題產生題目。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（SwaggerCompletenessChecker 沒有被建立）。
+%% 程式：SwaggerCompletenessChecker.callLlmForEnhancementQuestion()
+%% ======================================================================
+%% ▼ part01：{{context}} Swagger 片段；{{issue_location}} {{issue_description}} {{issue_suggestion}} 問題的位置、說明、建議。
+<<<part01>>>
+你是 Swagger/OpenAPI 文件補強助理。
+針對以下 Swagger 完整性問題，生成一道問題和 2~3 個供使用者選擇的選項。
+每個選項必須包含對應的 YAML 片段（可直接插入 Swagger 的內容）。
+
+【問題資訊】
+位置:{{issue_location}}
+說明:{{issue_description}}
+LLM 原始建議:
+{{issue_suggestion}}
+【原始 Swagger 片段（此 endpoint 的相關內容）】
+{{context}}
+【輸出規則】
+1. 第一行：QUESTION§§問題文字（簡短，說清楚要使用者確認什麼）§§提示（可空）
+2. 接下來 2~3 行：OPT§§camelCaseValue§§顯示給使用者的說明§§YAML片段
+   - yamlFragment 必須是可以直接 patch 進 Swagger 的最小 YAML 內容
+   - 例如只補 responses 的 404 定義，不要輸出整個 endpoint
+   - yamlFragment 中的換行用 \n 表示
+3. 最後一行選項固定是：OPT§§skipThisIssue§§跳過此問題（維持原始 Swagger）§§
+
+【範例輸出（假設問題是缺少 4xx response）】
+QUESTION§§GET /users/{id} 缺少錯誤回應定義，請確認這個 API 會回傳哪些錯誤狀態碼？§§選擇最符合實際 API 行為的選項
+OPT§§add404only§§只補 404（資源不存在）§§      '404':\n        description: Resource not found\n        content:\n          application/json:\n            schema:\n              type: object
+OPT§§add400and404§§補 400 + 404（格式錯誤 + 找不到）§§      '400':\n        description: Bad request\n      '404':\n        description: Resource not found
+OPT§§skipThisIssue§§跳過此問題（維持原始 Swagger）§§
+
+【現在請輸出】
+

@@ -1,0 +1,11 @@
+%% ======================================================================
+%% swagger/editor_default.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊的 EditorGPT 第一次呼叫的主要指示（補強 Swagger）。
+%% 什麼時候送：只有直接呼叫 API（mode=editorgpt）時；前端的 EditorGPT Mode 改用 swagger/repair_*.txt。實驗 C0～C6 不會用到。
+%% 程式：EditorGPT.processSingleSwaggerFile()；有自訂指令時經由 swagger/editor.txt part01 的 {{DEFAULT_PROMPT}}。
+%% ======================================================================
+請執行以下步驟：
+1. 分析文件格式，是否符合 Swagger/OpenAPI 規範
+2. 解析文件內容，統計有多少個 API 操作 (operation)
+3. 回應 API 操作的總數，並列出每個操作的 method 和 path
+

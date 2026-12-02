@@ -1,5 +1,6 @@
 package Karate;
 
+import Prompts.PromptLibrary;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -217,7 +218,7 @@ public class SwaggerCompletenessChecker {
         public final String text;         // 顯示給使用者的問題
         public final String hint;         // 輔助說明
         public final String issueId;      // 對應的 CompletenessIssue.id
-        public final String location;     // "GET /breed/{breed}/images"
+        public final String location;     // "GET /resources/{id}/images"
         public final String severity;     // HIGH / MEDIUM
         public final List<EnhancementOption> options; // 含 yamlFragment
 
@@ -802,58 +803,7 @@ public class SwaggerCompletenessChecker {
     }
 
     private String buildAnalysisPrompt(String swaggerContent) {
-        return """
-你是 Swagger/OpenAPI 文件品質分析師。請仔細分析以下 Swagger 文件，找出會影響 Karate 測試腳本生成品質的完整性問題。
-
-【你的任務】
-找出讓 LLM 無法生成「完整且正確的 Karate 測試腳本」的缺口。
-即使 Swagger 在技術上「可以運作」，只要有下列任一缺口就必須回報。
-
-【強制檢查清單 — 每個 endpoint 都必須逐一過】
-
-1. RESPONSE_CODES（HIGH）— 只要符合以下任一條件就必須回報：
-   • 完全沒有 responses 定義
-   • 只有 "200"，沒有任何 4xx 定義（400/404/422 等）
-   • 回應定義使用 "default" 但沒有具體 status code
-   ✅ 合格：有至少一個 2xx AND 至少一個 4xx
-
-2. PARAMETERS（HIGH）— 只要符合以下任一條件就必須回報：
-   • path 或 query 參數沒有 schema.type
-   • integer 參數沒有 minimum/maximum（LLM 無法推斷合法邊界值）
-   • string 參數沒有 format 也沒有 enum（LLM 不知道什麼是合法值）
-
-3. SCHEMA（HIGH）— 只要符合以下任一條件就必須回報：
-   • POST/PUT/PATCH requestBody 沒有 schema 或 content
-   • 2xx response 的 schema 為空（無法生成 response body 斷言）
-
-4. DESCRIPTION（MEDIUM）— 符合以下條件則回報：
-   • endpoint 沒有 description
-   • 重要參數（path param 或必填 query param）沒有 description
-
-5. EXAMPLE（MEDIUM）— 符合以下條件則回報：
-   • string path 參數沒有 example 也沒有 enum（LLM 要猜合法輸入）
-   • response body 沒有 example
-
-【重要規則】
-- 不要因為「API 很簡單」就省略問題
-- 不要因為「能推斷」就省略問題，能推斷不等於 LLM 不會猜錯
-- 每個缺少 4xx response 的 endpoint 都必須單獨列一行
-- 只有所有 endpoint 都通過強制檢查清單後，才能輸出 NO_ISSUES
-
-【輸出格式】
-每個問題輸出一行，格式嚴格如下（欄位間用 §§ 分隔，共 6 欄）：
-ISS_001§§RESPONSE_CODES§§GET /users/{id}§§缺少 404 和 422 response 定義，LLM 無法判斷哪些狀態碼是合法的§§HIGH§§建議補充：\n  '404':\n    description: Resource not found\n  '422':\n    description: Validation error
-
-說明：
-  欄1 = issue ID（ISS_001 起，連續編號）
-  欄2 = category（RESPONSE_CODES / PARAMETERS / SCHEMA / DESCRIPTION / EXAMPLE）
-  欄3 = location（如 "GET /users/{id}" 或 "POST /orders > requestBody"）
-  欄4 = description（具體說明缺了什麼、為什麼影響測試生成）
-  欄5 = severity（HIGH / MEDIUM / LOW）
-  欄6 = suggestion（建議補充的 YAML 片段）
-
-【Swagger 文件】
-""" + swaggerContent.substring(0, Math.min(swaggerContent.length(), 8000));
+        return PromptLibrary.render("swagger/completeness_analysis", "part01", "value1", swaggerContent.substring(0, Math.min(swaggerContent.length(), 8000)));
     }
 
     private List<CompletenessIssue> parseIssues(String raw) {
@@ -914,51 +864,13 @@ ISS_001§§RESPONSE_CODES§§GET /users/{id}§§缺少 404 和 422 response 定�
         StringBuilder issueSb = new StringBuilder();
         for (int i = 0; i < targets.size(); i++) {
             CompletenessIssue iss = targets.get(i);
-            issueSb.append("SWG").append(i + 1).append(" [").append(iss.severity).append("] ")
-                    .append(iss.location).append(" — ").append(iss.description).append("\n");
+            issueSb.append(PromptLibrary.render("swagger/completeness_questions", "part01", "n", i + 1, "iss_severity", iss.severity, "iss_location", iss.location, "iss_description", iss.description));
             if (iss.suggestion != null && !iss.suggestion.isBlank()) {
-                issueSb.append("  LLM建議: ").append(iss.suggestion.replace("\n", " ")).append("\n");
+                issueSb.append(PromptLibrary.render("swagger/completeness_questions", "part02", "value1", iss.suggestion.replace("\n", " ")));
             }
         }
 
-        String prompt = """
-你是 Swagger/OpenAPI 文件補強助理。以下是 Swagger 文件中發現的完整性問題，
-請為每個問題生成一道使用者確認問題和 2~3 個選項（含 YAML 片段）。
-
-【絕對禁止事項 — 生成 YAML 片段時必須嚴格遵守】
-❌ 禁止修改任何 API 路徑 key
-❌ 禁止刪除任何 endpoint 或 HTTP method（get/post 等）
-❌ 禁止輸出整個 Swagger 文件或 paths 區塊
-✅ 只允許輸出 responses、parameters 欄位內的 description、example、schema 等最小片段
-
-【Swagger 文件片段（上下文）】
-""" + ctx + """
-
-【問題清單】
-""" + issueSb + """
-
-【輸出格式規則】
-1. 每個問題輸出一組區塊：
-   QUESTION§§SWGx§§問題文字（說明要補充什麼）§§提示（可以是具體建議）
-   OPT§§SWGx§§camelCaseValue§§顯示給使用者的說明§§YAML片段（\\n 代表換行）
-   OPT§§SWGx§§camelCaseValue§§顯示給使用者的說明§§YAML片段
-   OPT§§SWGx§§skipThisIssue§§跳過此問題（保持原始 Swagger）§§
-
-2. YAML片段規則：
-   - 只輸出最小片段（例如只補 responses 的 404/422 定義），不要輸出整個 endpoint
-   - 換行用 \\n 表示（不是真正的換行）
-   - 例如：      '404':\\n        description: Resource not found\\n      '422':\\n        description: Validation error
-
-3. 每個問題必須有「skipThisIssue」選項（最後一個）
-
-【範例輸出】
-QUESTION§§SWG1§§GET /users/{id} 缺少錯誤回應，請確認此 API 的錯誤狀態碼？§§選擇最符合實際行為的選項
-OPT§§SWG1§§add404only§§只補 404（資源不存在）§§      '404':\\n        description: Resource not found
-OPT§§SWG1§§add400and404§§補 400 + 404（格式錯誤 + 找不到）§§      '400':\\n        description: Bad request\\n      '404':\\n        description: Not found
-OPT§§SWG1§§skipThisIssue§§跳過（保持原始）§§
-
-【現在請輸出所有問題，每個 SWGx 一個區塊】
-""";
+        String prompt = PromptLibrary.render("swagger/completeness_questions", "part03", "ctx", ctx, "issueSb", issueSb);
 
         try {
             System.out.println("[SwaggerCheck] 生成 " + targets.size() + " 個互動問題（單次 LLM 呼叫）...");
@@ -1168,23 +1080,15 @@ OPT§§SWG1§§skipThisIssue§§跳過（保持原始）§§
      *        但 LLM 會讀到並遵守）。
      */
     private String buildFallbackHint(List<CompletenessIssue> issues, String swagger) {
-        StringBuilder hint = new StringBuilder();
-        hint.append("/* ════════════════════════════════════════════════════════════\n");
-        hint.append("   LATGA-HINT: Swagger 補強未能自動完成，以下已知缺陷請注意\n");
-        hint.append("   ★ 重要：即使 Swagger 有以下缺陷，仍必須生成足量 Scenario：\n");
-        hint.append("      正向 Scenario（2xx）: 每個有路徑參數的端點 ≥ 10 筆 Examples\n");
-        hint.append("      負向 Scenario（4xx）: 每個有路徑參數的端點 ≥ 5  筆 Examples\n");
-        hint.append("   ★ 以下缺陷請用「最寬鬆假設」推論，不得減少 Scenario 數量：\n");
+        StringBuilder hint = new StringBuilder(PromptLibrary.get("swagger/completeness_hint", "head"));
 
         for (CompletenessIssue issue : issues) {
             if ("HIGH".equals(issue.severity)) {
-                hint.append("   [HIGH] ").append(issue.location)
-                        .append(" — ").append(issue.description).append("\n");
-                hint.append("         → 假設此端點支援標準 4xx 回應（400/404/422），照常生成正向+負向 Scenario\n");
+                hint.append(PromptLibrary.render("swagger/completeness_hint", "issue", "location", issue.location, "description", issue.description));
             }
         }
 
-        hint.append("   ════════════════════════════════════════════════════════════ */\n");
+        hint.append(PromptLibrary.get("swagger/completeness_hint", "tail"));
         return hint + swagger;
     }
 
@@ -1227,38 +1131,7 @@ OPT§§SWG1§§skipThisIssue§§跳過（保持原始）§§
         // 從原始 Swagger 取出 issue 所在的 path 區塊（最多 2000 字元上下文）
         String context = extractPathContext(swaggerContent, issue.location, 2000);
 
-        String prompt = """
-你是 Swagger/OpenAPI 文件補強助理。
-針對以下 Swagger 完整性問題，生成一道問題和 2~3 個供使用者選擇的選項。
-每個選項必須包含對應的 YAML 片段（可直接插入 Swagger 的內容）。
-
-【問題資訊】
-位置: """ + issue.location + """
-
-說明: """ + issue.description + """
-
-LLM 原始建議:
-""" + issue.suggestion + """
-
-【原始 Swagger 片段（此 endpoint 的相關內容）】
-""" + context + """
-
-【輸出規則】
-1. 第一行：QUESTION§§問題文字（簡短，說清楚要使用者確認什麼）§§提示（可空）
-2. 接下來 2~3 行：OPT§§camelCaseValue§§顯示給使用者的說明§§YAML片段
-   - yamlFragment 必須是可以直接 patch 進 Swagger 的最小 YAML 內容
-   - 例如只補 responses 的 404 定義，不要輸出整個 endpoint
-   - yamlFragment 中的換行用 \\n 表示
-3. 最後一行選項固定是：OPT§§skipThisIssue§§跳過此問題（維持原始 Swagger）§§
-
-【範例輸出（假設問題是缺少 4xx response）】
-QUESTION§§GET /users/{id} 缺少錯誤回應定義，請確認這個 API 會回傳哪些錯誤狀態碼？§§選擇最符合實際 API 行為的選項
-OPT§§add404only§§只補 404（資源不存在）§§      '404':\\n        description: Resource not found\\n        content:\\n          application/json:\\n            schema:\\n              type: object
-OPT§§add400and404§§補 400 + 404（格式錯誤 + 找不到）§§      '400':\\n        description: Bad request\\n      '404':\\n        description: Resource not found
-OPT§§skipThisIssue§§跳過此問題（維持原始 Swagger）§§
-
-【現在請輸出】
-""";
+        String prompt = PromptLibrary.render("swagger/completeness_question_one", "part01", "issue_location", issue.location, "issue_description", issue.description, "issue_suggestion", issue.suggestion, "context", context);
 
         try {
             ChatResponse resp = chatModel.call(new Prompt(prompt));
@@ -1405,10 +1278,7 @@ OPT§§skipThisIssue§§跳過此問題（維持原始 Swagger）§§
 
             if (fragment != null && q.freeText != null && !q.freeText.isBlank()) {
                 // ✅ 同時有選項 yamlFragment 和補充文字 → 合併成 prompt 讓 LLM 生成新的 patch
-                String combinedPrompt = "以下是系統建議的 YAML 片段（根據使用者選擇的選項）：\n"
-                        + fragment
-                        + "\n\n使用者補充說明：" + q.freeText
-                        + "\n\n請根據使用者的補充說明調整上方 YAML 片段，生成最終版本。";
+                String combinedPrompt = PromptLibrary.render("swagger/completeness_fragment", "part03", "fragment", fragment, "q_freeText", q.freeText);
                 System.out.printf("[SwaggerCheck] %s 選項+補充文字合併 → 呼叫 LLM 生成 patch%n", q.id);
                 fragment = callLlmForFragment(current, q.targetLocation, combinedPrompt);
             } else if (fragment == null) {
@@ -1679,30 +1549,10 @@ OPT§§skipThisIssue§§跳過此問題（維持原始 Swagger）§§
         String context = extractPathContext(swaggerContent, location, 1500);
         // 先提取所有原始路徑，注入到 prompt 讓 LLM 知道不能修改
         Set<String> origPaths = extractAllPaths(swaggerContent);
-        String pathsHint = origPaths.isEmpty() ? ""
-                : "\n【重要】以下是原始 Swagger 中所有 API 路徑，輸出的 YAML 片段絕對不可修改、刪除或重新命名這些路徑：\n"
-                + String.join("\n", origPaths.stream().sorted().toList()) + "\n";
+        String pathsHint = "";
+        if (!origPaths.isEmpty()) pathsHint = PromptLibrary.render("swagger/completeness_fragment", "part01", "value1", String.join("\n", origPaths.stream().sorted().toList()));
 
-        String prompt = """
-你是 Swagger 補強助理。根據使用者的說明，生成最小的 YAML 片段來修正指定位置的問題。
-只輸出 YAML 片段本身，不要輸出整個 Swagger 文件，不要包 markdown code fence。
-
-【嚴格限制】
-❌ 絕對禁止修改任何 API 路徑（paths 下的 key）
-❌ 絕對禁止刪除任何 endpoint（路徑 key）
-❌ 絕對禁止修改 HTTP method（get/post/put/delete）
-✅ 只允許補充或修改：responses、parameters、description、example、summary 等欄位內容
-""" + pathsHint + """
-
-位置: """ + location + """
-
-使用者說明: """ + userInput + """
-
-相關 Swagger 片段（上下文）:
-""" + context + """
-
-請輸出可直接插入 Swagger 的最小 YAML 片段（只輸出要插入的欄位內容，不要包含路徑 key）：
-""";
+        String prompt = PromptLibrary.render("swagger/completeness_fragment", "part02", "pathsHint", pathsHint, "location", location, "userInput", userInput, "context", context);
         try {
             ChatResponse resp = chatModel.call(new Prompt(prompt));
             String raw = resp.getResult().getOutput().getText().trim();

@@ -1,0 +1,56 @@
+%% ======================================================================
+%% interactive/questions.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊版：分析 API 後產生問題。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（現在的問答只用 global_questions.txt）。
+%% 程式：InteractiveValidator（run / runConsole / runEndpointGroupedQa，都沒有呼叫端）
+%% ======================================================================
+%% ▼ part01：開頭。
+<<<part01>>>
+你是一個 API 測試專家。根據以下資料，生成 3~5 個最重要的問題，
+幫助確認 Karate 測試腳本的等價劃分邊界值和負向案例。
+
+【重要：等價劃分斷言規則】
+負向測試必須分為兩個不同的等價類別，不可混用：
+  NEGATIVE_4XX → 用戶端錯誤（無效輸入、不存在資源、格式錯誤）
+    斷言：match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  NEGATIVE_5XX → 伺服器錯誤（服務異常、第三方依賴失敗）
+    斷言：match [500, 502, 503] contains responseStatus
+  ❌ 禁止混合：match [400, 500] — 4xx 和 5xx 屬於不同等價類別
+
+每個問題聚焦在：
+  1. 邊界值（boundary）：參數的最大值、最小值、臨界點
+  2. 無效案例（invalid）：什麼輸入 API 會拒絕（4xx）vs 伺服器錯誤（5xx）
+  3. 業務規則（business）：API 的特殊回傳行為
+  4. 格式規則（format）：枚舉值、字串格式
+
+
+%% ▼ part02：{{snippet}} = Swagger 全文前 3000 字。
+<<<part02>>>
+[Swagger 規格]
+{{snippet}}
+
+
+%% ▼ part03：{{odgContent}} = 上傳的 ODG 全文。
+<<<part03>>>
+[ODG 操作描述]
+{{odgContent}}
+
+
+%% ▼ part04：{{snippet}} = 骨架腳本前 2000 字。
+<<<part04>>>
+[目前 Karate 腳本（Stage 1 修正後）]
+{{snippet}}
+
+
+%% ▼ part05：輸出格式。
+<<<part05>>>
+[輸出格式] 每個問題一行，格式嚴格如下（| 分隔）：
+Q1|boundary|問題文字|提示文字|OPT:選項值:選項說明:EP類型,...
+EP 類型只能是：POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX
+OPT 欄可留空，但 | 要保留
+
+[範例輸出]
+Q1|boundary|/{resourceId} 的路徑參數是否有長度或格式限制？|確認邊界值|OPT:validValue:合法值（如典型正常輸入）:POSITIVE,OPT:tooLong:超長字串（50字元以上）:NEGATIVE_4XX
+Q2|invalid|傳入不存在的資源 ID 時 API 回傳什麼狀態碼？|查看錯誤狀態碼|OPT:notFound404:不存在回傳 404:NEGATIVE_4XX,OPT:badFormat400:格式錯誤回傳 400:NEGATIVE_4XX,OPT:serverError500:伺服器異常:NEGATIVE_5XX
+Q3|business|查詢結果為空時 API 回傳 204 還是 200？|確認空資料行為|OPT:always200:永遠回傳 200 含空物件:POSITIVE,OPT:empty204:空時回傳 204:POSITIVE
+

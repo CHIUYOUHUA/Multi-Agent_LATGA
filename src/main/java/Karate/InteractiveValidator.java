@@ -1,6 +1,11 @@
 package Karate;
 
+import Prompts.PromptLibrary;
 import FileChooser.MultiFileChooser.FileData;
+import Karate.tools.ParamRowValidator;
+import Karate.tools.StatusSets;
+import Karate.tools.SwaggerConstraintAnalyzer.ParamConstraint;
+import Karate.tools.SwaggerSpec;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -25,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 斷言分組規則（核心設計）
  * ════════════════════════════════════════════════════════════════════════════
  *   POSITIVE     → match [200, 201, 202, 204] contains responseStatus
- *   NEGATIVE_4XX → match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus
+ *   NEGATIVE_4XX → match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
  *   NEGATIVE_5XX → match [500, 502, 503] contains responseStatus
  *   ❌ 禁止混合：match [400, 500] — 4xx 和 5xx 是不同等價類別
  * ════════════════════════════════════════════════════════════════════════════
@@ -39,14 +44,21 @@ public class InteractiveValidator {
     // ────────────────────────────────────────────────────────────────────────
 
     /** 正向測試的合法狀態碼集合 */
-    public static final String STATUS_POSITIVE  = "match [200, 201, 202, 204] contains responseStatus";
+    public static final String STATUS_POSITIVE  = StatusSets.POSITIVE_MATCH;
     /** 4xx 負向測試（用戶端錯誤） */
-    public static final String STATUS_NEG_4XX   = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+    public static final String STATUS_NEG_4XX   = StatusSets.NEG_4XX_MATCH;
     /** 5xx 負向測試（伺服器錯誤） */
-    public static final String STATUS_NEG_5XX   = "match [500, 502, 503] contains responseStatus";
+    public static final String STATUS_NEG_5XX   = StatusSets.NEG_5XX_MATCH;
     /** 4xx + 5xx 混合（禁用！僅用於訊息提示） */
     public static final String STATUS_NEG_MIXED_FORBIDDEN =
             "match [400, 401, 403, 404, 405, 409, 422, 429, 500, 502, 503] contains responseStatus";
+
+    /**
+     * 問答結果的標記：enrichedPrompt 固定含有 5xx 等說明文字，程式不能靠關鍵字判斷，要看這兩個標記。
+     * 使用者真的回答過才有 ANSWERED；真的確認有 5xx 情境才有 CONFIRMED_5XX。
+     */
+    public static final String MARKER_USER_ANSWERED      = "[USER_ANSWERED]";
+    public static final String MARKER_USER_CONFIRMED_5XX = "[USER_CONFIRMED_5XX]";
 
     // ────────────────────────────────────────────────────────────────────────
     // 等價劃分類型列舉
@@ -130,7 +142,7 @@ public class InteractiveValidator {
      * 每條規則對應一個 Scenario 的斷言策略。
      */
     public static class EpRule {
-        /** API endpoint（如 /breed/{breed}/images） */
+        /** API endpoint（如 /resources/{id}/images） */
         public final String endpoint;
         /** 等價類型 */
         public final EpType epType;
@@ -160,7 +172,7 @@ public class InteractiveValidator {
      * LLM 按 Endpoint 分組生成問題，前端逐組顯示。
      */
     public static class EndpointQuestionGroup {
-        /** 顯示用 key，例如 "GET /breed/{breed}/images" */
+        /** 顯示用 key，例如 "GET /resources/{id}/images" */
         public final String endpointKey;
         public final String method;
         public final String path;
@@ -210,7 +222,7 @@ public class InteractiveValidator {
         public final String karateAssertion;
         /** 要放進 Examples 的具體測試值（LLM 根據回答給出） */
         public final List<String> exampleValues;
-        /** Scenario 名稱後綴建議（LLM 給出，如 "valid breed names"） */
+        /** Scenario 名稱後綴建議（LLM 給出，如 "valid resource names"） */
         public final String scenarioNameHint;
 
         public ScenarioGroup(EpType epType, String karateAssertion,
@@ -280,6 +292,8 @@ public class InteractiveValidator {
          *   2. buildEnrichedPromptWithOptions() 直接把 epType 和具體指令送給 LLM
          */
         public final Map<String, QuestionOption> selectedOptions;
+        /** 多選時每個選到的選項（selectedOptions 只有第一個）。 */
+        public final Map<String, List<QuestionOption>> allSelectedOptions;
         public volatile boolean completed;
 
         public InteractiveSession(String sessionId, List<Question> questions) {
@@ -288,6 +302,7 @@ public class InteractiveValidator {
             this.answers         = Collections.synchronizedMap(new LinkedHashMap<>());
             this.epRules         = Collections.synchronizedList(new ArrayList<>());
             this.selectedOptions = Collections.synchronizedMap(new LinkedHashMap<>());
+            this.allSelectedOptions = Collections.synchronizedMap(new LinkedHashMap<>());
             this.completed       = false;
         }
 
@@ -333,12 +348,16 @@ public class InteractiveValidator {
                                     Arrays.asList(answerText.trim().split(",\\s*")));
                         }
 
-                        // ── 比對 QuestionOption，找到第一個符合的 ─────────────────
-                        q.options.stream()
-                                .filter(opt -> submitted.stream()
-                                        .anyMatch(v -> v.trim().equalsIgnoreCase(opt.value)))
-                                .findFirst()
-                                .ifPresent(opt -> selectedOptions.put(questionId, opt));
+                        // ── 比對 QuestionOption，全部保留（前端可以多選）──────────
+                        List<QuestionOption> matched = new ArrayList<>();
+                        for (QuestionOption opt : q.options) {
+                            if (submitted.stream().anyMatch(v -> v.trim().equalsIgnoreCase(opt.value)))
+                                matched.add(opt);
+                        }
+                        if (!matched.isEmpty()) {
+                            selectedOptions.put(questionId, matched.get(0));
+                            allSelectedOptions.put(questionId, matched);
+                        }
                     });
         }
 
@@ -603,12 +622,6 @@ public class InteractiveValidator {
                 maxQuestionsHint <= 0 ? "default (3-5)" : maxQuestionsHint);
         System.out.println("-".repeat(72));
 
-        System.out.println("\n" + "-".repeat(72));
-        System.out.println("[STAGE 1.5] Global Q&A - asking once for all endpoints");
-        System.out.printf("  Question count hint: %s%n",
-                maxQuestionsHint <= 0 ? "default (3-5)" : maxQuestionsHint);
-        System.out.println("-".repeat(72));
-
         String swaggerContent = extractSwaggerContent(fileDataList);
         String odgContent     = extractOdgContent(fileDataList);
 
@@ -686,7 +699,7 @@ public class InteractiveValidator {
             questionTopics.put(q.id, q.topic);
         }
         String enriched = buildEnrichedPromptWithOptions(swaggerContent, odgContent,
-                session.answers, session.selectedOptions, questionTopics);
+                session.answers, session.allSelectedOptions, questionTopics);
 
         System.out.println("  [Step D] Enriched prompt built (" + enriched.length() + " chars)");
 
@@ -701,7 +714,7 @@ public class InteractiveValidator {
      *           導致：
      *             ① 不問 query param 的合法範圍 → LLM 自己猜 availableBridgeDays=0 合法
      *             ② 不問「無效輸入回 404 還是 500」→ LLM 猜錯斷言
-     *             ③ 不驗證 endpoint 路徑存在 → LLM 捏造 PublicHoliday（單數）
+     *             ③ 不驗證 endpoint 路徑存在 → LLM 捏造 Resource（單數）
      *
      * 新版邏輯：
      *   Step 1 (Java)  : 從 Swagger 預先提取「問題素材」— endpoint 清單、
@@ -722,169 +735,68 @@ public class InteractiveValidator {
         StringBuilder prompt = new StringBuilder();
 
         // ── 核心角色定義 ────────────────────────────────────────────────────────
-        prompt.append("You are an API test design expert helping generate Karate test scripts.\n");
-        prompt.append("Generate exactly ").append(targetCount).append(" questions to fill in ");
-        prompt.append("knowledge gaps that CANNOT be inferred from Swagger alone.\n\n");
-
-        // ── 斷言規則先告知 LLM（讓選項能直接對應斷言）──────────────────────────
-        prompt.append("=== KARATE ASSERTION RULES (used in test script) ===\n");
-        prompt.append("POSITIVE     → Then match [200, 201, 202, 204] contains responseStatus\n");
-        prompt.append("NEGATIVE_4XX → Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        prompt.append("NEGATIVE_5XX → Then match [500, 502, 503] contains responseStatus\n");
-        prompt.append("RULE: 4xx and 5xx must NEVER appear in the same match list.\n\n");
-
-        // ── Step 2：注入從 Swagger 提取的結構化素材 ────────────────────────────
-        prompt.append("=== API CONTEXT (extracted from Swagger) ===\n");
-        prompt.append("\n[Confirmed Endpoint Paths - only test these exact paths]\n");
+        prompt.append(PromptLibrary.render("interactive/global_questions", "part01", "targetCount", targetCount));
         if (ctx.endpointLines.isEmpty()) {
-            prompt.append("(Could not extract paths - ask user to confirm endpoint list)\n");
+            prompt.append(PromptLibrary.get("interactive/global_questions", "part02"));
         } else {
-            ctx.endpointLines.forEach(ep -> prompt.append("  ").append(ep).append("\n"));
+            ctx.endpointLines.forEach(ep -> prompt.append(PromptLibrary.render("interactive/global_questions", "part03", "ep", ep)));
         }
 
         if (!ctx.integerParamsWithoutBounds.isEmpty()) {
-            prompt.append("\n[Integer parameters WITHOUT explicit min/max in Swagger]\n");
-            prompt.append("  These need user confirmation for valid/invalid value ranges:\n");
+            prompt.append(PromptLibrary.get("interactive/global_questions", "part04"));
             ctx.integerParamsWithoutBounds.forEach(p ->
-                    prompt.append("  • ").append(p).append("\n"));
+                    prompt.append(PromptLibrary.render("interactive/global_questions", "part05", "p", p)));
         }
 
         if (!ctx.queryParams.isEmpty()) {
-            prompt.append("\n[Query parameters (optional/required)]\n");
-            prompt.append("  These often have implicit valid ranges NOT in Swagger:\n");
-            ctx.queryParams.forEach(p -> prompt.append("  • ").append(p).append("\n"));
+            prompt.append(PromptLibrary.get("interactive/global_questions", "part06"));
+            ctx.queryParams.forEach(p -> prompt.append(PromptLibrary.render("interactive/global_questions", "part07", "p", p)));
         }
 
         if (!ctx.enumParams.isEmpty()) {
-            prompt.append("\n[Enum parameters with defined values]\n");
-            ctx.enumParams.forEach(p -> prompt.append("  • ").append(p).append("\n"));
+            prompt.append(PromptLibrary.get("interactive/global_questions", "part08"));
+            ctx.enumParams.forEach(p -> prompt.append(PromptLibrary.render("interactive/global_questions", "part09", "p", p)));
         }
 
         if (!ctx.stringPathParams.isEmpty()) {
-            prompt.append("\n[String path parameters (no enum, no type constraint)]\n");
-            prompt.append("  For these: what status does the API return when the value doesn't exist?\n");
-            ctx.stringPathParams.forEach(p -> prompt.append("  • ").append(p).append("\n"));
+            prompt.append(PromptLibrary.get("interactive/global_questions", "part10"));
+            ctx.stringPathParams.forEach(p -> prompt.append(PromptLibrary.render("interactive/global_questions", "part11", "p", p)));
         }
 
         // ── Step 3：告訴 LLM 每種情況要問什麼 ─────────────────────────────────
-        prompt.append("\n=== QUESTION DESIGN RULES (for each situation above) ===\n\n");
-
-        prompt.append("SITUATION A — Integer/numeric path parameter, no Swagger min/max defined:\n");
-        prompt.append("  Ask TWO sub-questions in one:\n");
-        prompt.append("    A1. What is the VALID value range for this parameter? (for positive Examples)\n");
-        prompt.append("    A2. What values does the API explicitly reject? (for negative Examples)\n");
-        prompt.append("  CRITICAL RULE for options:\n");
-        prompt.append("    - Extreme or boundary values (e.g. very large numbers, very old dates) must be tagged\n");
-        prompt.append("      NEGATIVE_4XX as boundary test values, even if the API might technically accept them.\n");
-        prompt.append("    - Values with wrong FORMAT for the parameter type (e.g. letters for a numeric param)\n");
-        prompt.append("      MUST be tagged NEGATIVE_4XX — invalid format is never positive.\n");
-        prompt.append("    - Do NOT create options that mix boundary-invalid values with valid values.\n");
+        prompt.append(PromptLibrary.get("interactive/global_questions", "part12"));
         if (!ctx.integerParamsWithoutBounds.isEmpty()) {
-            // 從 ctx 取第一個實際參數名稱當範例，不寫死 "year"
+            // 從 ctx 取第一個實際參數名稱當範例，不寫死 "number"
             String exampleParam = ctx.integerParamsWithoutBounds.get(0)
                     .replaceAll("\\s.*", "").trim(); // 只取參數名稱部分
-            prompt.append("  Good option examples (adapt names to the actual parameter '")
-                    .append(exampleParam).append("'):\n");
-            prompt.append("    OPT:valid<Param>:Supported range confirmed by user → POSITIVE\n");
-            prompt.append("    OPT:<param>OutOfRange:Value exceeds expected upper/lower bound → NEGATIVE_4XX\n");
-            prompt.append("    OPT:<param>WrongFormat:Non-numeric value for numeric param → NEGATIVE_4XX\n\n");
+            prompt.append(PromptLibrary.render("interactive/global_questions", "part13", "exampleParam", exampleParam));
         } else {
-            prompt.append("  Good option pattern:\n");
-            prompt.append("    OPT:validValue:User-confirmed valid range → POSITIVE\n");
-            prompt.append("    OPT:outOfRange:Value exceeds bound → NEGATIVE_4XX\n");
-            prompt.append("    OPT:wrongFormat:Wrong type for this param → NEGATIVE_4XX\n\n");
+            prompt.append(PromptLibrary.get("interactive/global_questions", "part14"));
         }
 
-        prompt.append("SITUATION B — Query parameter (optional or required, numeric or enum):\n");
-        prompt.append("  Ask: What values are valid for this query parameter?\n");
-        prompt.append("       Is 0, negative, or missing the param considered valid by this API?\n");
-        prompt.append("  Why: APIs often impose implicit constraints not declared in Swagger\n");
-        prompt.append("       (e.g. a count param may reject 0 even if Swagger only says 'integer').\n");
-        prompt.append("  Options: confirmed valid values → POSITIVE,\n");
-        prompt.append("           0/negative/out-of-range → NEGATIVE_4XX if the API rejects them.\n\n");
-
-        prompt.append("SITUATION C — String path parameter (resource identifier, code, name, slug, etc.):\n");
-        prompt.append("  Ask: When a value that does NOT exist in the system is provided,\n");
-        prompt.append("       what HTTP status does this API return?\n");
-        prompt.append("  CRITICAL RULE — this is where LLMs make the most mistakes:\n");
-        prompt.append("    - 'Resource not found' ALWAYS returns 404 → tag it NEGATIVE_4XX\n");
-        prompt.append("    - HTTP 404 Not Found is a CLIENT error (4xx), NOT a server error (5xx)\n");
-        prompt.append("    - NEVER create an option that maps 'not found' or 'non-existent resource' → NEGATIVE_5XX\n");
-        prompt.append("    - 5xx (NEGATIVE_5XX) means the SERVER itself crashed — this is caused by\n");
-        prompt.append("      infrastructure failures, not by the client sending a wrong value\n");
-        prompt.append("  Options MUST be:\n");
-        prompt.append("    OPT:notFound404:Non-existent value returns 404 → NEGATIVE_4XX:NEGATIVE_4XX\n");
-        prompt.append("    OPT:badFormat400:Malformed value returns 400 → NEGATIVE_4XX:NEGATIVE_4XX\n");
-        prompt.append("    OPT:serverError500:Server crashes regardless of input → NEGATIVE_5XX (rare!):NEGATIVE_5XX\n");
-        prompt.append("  DO NOT offer 'non-existent resource → 5xx' as a valid option.\n\n");
-
-        prompt.append("SITUATION D — Endpoint path confirmation:\n");
-        prompt.append("  Ask: Please confirm that ALL of the endpoint paths listed in 'API CONTEXT' above\n");
-        prompt.append("       exist exactly as shown in your API (check spelling, pluralization, version prefix).\n");
-        prompt.append("  Why: LLMs sometimes generate plausible-looking paths that don't actually exist.\n");
-        prompt.append("       Even small differences (singular vs plural, wrong version prefix) will cause 404.\n");
-        prompt.append("  Options:\n");
-        prompt.append("    OPT:allCorrect:All listed paths are correct → proceed with all:POSITIVE\n");
-        prompt.append("    OPT:someWrong:Some paths are incorrect or missing — user will specify which:POSITIVE\n\n");
-
-        prompt.append("SITUATION E — 5xx server error possibility:\n");
-        prompt.append("  Ask: Can any of these endpoints return a 5xx error due to INFRASTRUCTURE failure?\n");
-        prompt.append("       (e.g. database unavailable, third-party dependency down, memory pressure)\n");
-        prompt.append("  CRITICAL: Do NOT ask about 5xx for 'invalid input' — invalid input causes 4xx, not 5xx.\n");
-        prompt.append("  5xx only happens when: database is down, external service fails, server OOM, etc.\n");
-        prompt.append("  Default answer: NO 5xx expected unless user explicitly describes a specific failure mode.\n");
-        prompt.append("  Options:\n");
-        prompt.append("    OPT:no5xx:No 5xx expected — API handles invalid input with 4xx:NEGATIVE_4XX\n");
-        prompt.append("    OPT:yes5xx:Server can return 5xx under specific infrastructure failure:NEGATIVE_5XX\n\n");
-
-        prompt.append("=== OPTION DESIGN RULES ===\n");
-        prompt.append("Each option (OPT) must:\n");
-        prompt.append("  1. Use a SHORT camelCase value field (no spaces): e.g. 'validValue', 'notFound404'\n");
-        prompt.append("  2. Have a CLEAR label describing what the user is confirming,\n");
-        prompt.append("     including CONCRETE example values when relevant\n");
-        prompt.append("  3. Tag exactly ONE EP type: POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX\n\n");
-
-        prompt.append("=== ABSOLUTE PROHIBITIONS ===\n");
-        prompt.append("  ❌ NEVER put 'resource not found' / 'non-existent ID' / 'missing resource' in POSITIVE\n");
-        prompt.append("  ❌ NEVER put wrong-format values (e.g. letters for a numeric param) in POSITIVE\n");
-        prompt.append("  ❌ NEVER tag 'not found (404)' as NEGATIVE_5XX — 404 is always NEGATIVE_4XX\n");
-        prompt.append("  ❌ NEVER mix boundary-invalid values with valid values in the same option\n");
-        prompt.append("  ❌ NEVER assume extreme boundary values are positive without user confirmation\n\n");
+        prompt.append(PromptLibrary.get("interactive/global_questions", "part15"));
 
         // ── 原始 Swagger 截略（讓 LLM 可以查閱細節）──────────────────────────
         if (!swaggerContent.isEmpty()) {
             String snip = swaggerContent.length() > 3500
                     ? swaggerContent.substring(0, 3500) + "\n...(truncated)" : swaggerContent;
-            prompt.append("=== SWAGGER SPEC (reference) ===\n").append(snip).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/global_questions", "part16", "snip", snip));
         }
         if (!karateContent.isEmpty()) {
             String snip = karateContent.length() > 1200
                     ? karateContent.substring(0, 1200) + "\n...(truncated)" : karateContent;
-            prompt.append("=== CURRENT KARATE SCRIPT (reference) ===\n").append(snip).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/global_questions", "part17", "snip", snip));
         }
 
         // ── 輸出格式 ────────────────────────────────────────────────────────────
-        prompt.append("=== OUTPUT FORMAT ===\n");
-        prompt.append("One question per line. Exactly ").append(targetCount).append(" questions.\n");
-        prompt.append("Format: Q<N>|<topic>|<question text>|<hint>|<OPT:val:label:EP_TYPE,...>\n");
-        prompt.append("Topics: boundary / invalid / server / path_confirm / query_param\n");
-        prompt.append("EP_TYPE must be exactly: POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX\n\n");
-
-        prompt.append("ALWAYS include these question types (adapt to this specific API):\n");
-        prompt.append("  1. path_confirm — confirm all endpoint paths are correct (critical)\n");
+        prompt.append(PromptLibrary.render("interactive/global_questions", "part18", "targetCount", targetCount));
         if (!ctx.integerParamsWithoutBounds.isEmpty())
-            prompt.append("  2. boundary — ask about valid range for: ")
-                    .append(String.join(", ", ctx.integerParamsWithoutBounds)).append("\n");
+            prompt.append(PromptLibrary.render("interactive/global_questions", "part19", "value1", String.join(", ", ctx.integerParamsWithoutBounds)));
         if (!ctx.queryParams.isEmpty())
-            prompt.append("  3. query_param — ask about valid values for: ")
-                    .append(String.join(", ", ctx.queryParams)).append("\n");
+            prompt.append(PromptLibrary.render("interactive/global_questions", "part20", "value1", String.join(", ", ctx.queryParams)));
         if (!ctx.stringPathParams.isEmpty())
-            prompt.append("  4. invalid — ask what status non-existent ")
-                    .append(String.join(", ", ctx.stringPathParams))
-                    .append(" returns (404 vs 400 vs 500)\n");
-        prompt.append("  Last. server — ask if any endpoint can return 5xx\n\n");
-
-        prompt.append("NOW generate the ").append(targetCount).append(" questions:\n");
+            prompt.append(PromptLibrary.render("interactive/global_questions", "part21", "value1", String.join(", ", ctx.stringPathParams)));
+        prompt.append(PromptLibrary.render("interactive/global_questions", "part22", "targetCount", targetCount));
 
         // ── LLM 呼叫 ─────────────────────────────────────────────────────────
         try {
@@ -932,12 +844,9 @@ public class InteractiveValidator {
         ApiContextForQuestions ctx = new ApiContextForQuestions();
         if (swagger == null || swagger.isEmpty()) return ctx;
 
-        boolean isJson = swagger.trim().startsWith("{");
-
-        if (isJson) {
-            extractFromJsonSwagger(swagger, ctx);
-        } else {
-            extractFromYamlSwagger(swagger, ctx);
+        for (SwaggerSpec.Endpoint ep : SwaggerSpec.parse(swagger).endpoints()) {
+            ctx.endpointLines.add(ep.key);
+            for (ParamConstraint p : ParamRowValidator.rowParams(ep)) addParamToContext(ep.path, p, ctx);
         }
 
         System.out.println("[CTX] Extracted API context for question generation:");
@@ -949,231 +858,38 @@ public class InteractiveValidator {
         return ctx;
     }
 
-    private void extractFromJsonSwagger(String swagger, ApiContextForQuestions ctx) {
-        // Extract paths section
-        java.util.regex.Matcher pathsM = java.util.regex.Pattern
-                .compile("\"paths\"\\s*:\\s*\\{(.*)", java.util.regex.Pattern.DOTALL)
-                .matcher(swagger);
-        if (!pathsM.find()) return;
+    /** 同一路徑的不同方法會有相同的參數，只列一次。 */
+    private void addParamToContext(String path, ParamConstraint p, ApiContextForQuestions ctx) {
+        String type = p.type != null ? p.type : "string";
+        String descriptor = p.name + " on " + path + " (" + type + ", " + p.in
+                + (p.required ? ", required" : ", optional") + ")";
+        boolean numeric = "integer".equals(type) || "number".equals(type);
 
-        String pathsBlock = pathsM.group(1);
-
-        // Find each path key + its HTTP methods
-        java.util.regex.Matcher pathKeyM = java.util.regex.Pattern
-                .compile("\"(/[^\"]+)\"\\s*:\\s*\\{").matcher(pathsBlock);
-
-        List<int[]> pathStarts = new ArrayList<>();
-        List<String> pathNames = new ArrayList<>();
-        while (pathKeyM.find()) {
-            pathNames.add(pathKeyM.group(1));
-            pathStarts.add(new int[]{ pathKeyM.start(), pathKeyM.end() });
-        }
-
-        for (int pi = 0; pi < pathNames.size(); pi++) {
-            String path = pathNames.get(pi);
-            int startOff = pathStarts.get(pi)[1];
-            int endOff = (pi + 1 < pathStarts.size())
-                    ? pathStarts.get(pi + 1)[0]
-                    : Math.min(startOff + 10000, pathsBlock.length());
-            String pathBlock = pathsBlock.substring(startOff, endOff);
-
-            // Find HTTP methods
-            java.util.regex.Matcher methodM = java.util.regex.Pattern
-                    .compile("\"(get|post|put|delete|patch)\"\\s*:",
-                            java.util.regex.Pattern.CASE_INSENSITIVE)
-                    .matcher(pathBlock);
-            while (methodM.find()) {
-                ctx.endpointLines.add(methodM.group(1).toUpperCase() + " " + path);
-            }
-
-            // Parse parameters for this path
-            // ✅ Fix Bug 15: lazy (.*?) regex stopped at the first ']' inside any
-            // nested array (e.g. "enum": [2021, 2022, 2023]), silently truncating the
-            // parameters list. Use a bracket-depth counter to find the true closing ']'.
-            java.util.regex.Matcher paramStartM = java.util.regex.Pattern
-                    .compile("\"parameters\"\\s*:\\s*\\[")
-                    .matcher(pathBlock);
-            if (!paramStartM.find()) continue;
-            int paramArrStart = paramStartM.end();
-            int depth = 1;
-            int paramArrEnd = paramArrStart;
-            while (paramArrEnd < pathBlock.length() && depth > 0) {
-                char ch = pathBlock.charAt(paramArrEnd);
-                if (ch == '[') depth++;
-                else if (ch == ']') depth--;
-                paramArrEnd++;
-            }
-            String paramArr = pathBlock.substring(paramArrStart,
-                    depth == 0 ? paramArrEnd - 1 : paramArrEnd);
-
-            // Split by "name":
-            java.util.regex.Matcher nameM = java.util.regex.Pattern
-                    .compile("\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(paramArr);
-            List<int[]> namePos = new ArrayList<>();
-            List<String> nameList = new ArrayList<>();
-            while (nameM.find()) {
-                nameList.add(nameM.group(1));
-                namePos.add(new int[]{ nameM.start(), nameM.end() });
-            }
-
-            for (int ni = 0; ni < nameList.size(); ni++) {
-                String paramName = nameList.get(ni);
-                int ps = namePos.get(ni)[0];
-                int pe = (ni + 1 < namePos.size()) ? namePos.get(ni + 1)[0] : paramArr.length();
-                String pb = paramArr.substring(ps, pe);
-
-                String inVal  = extractJsonStrField(pb, "in");
-                String typeVal = extractJsonStrField(pb, "type");
-                if (typeVal == null) {
-                    // OpenAPI 3.x: schema.type
-                    java.util.regex.Matcher sm = java.util.regex.Pattern
-                            .compile("\"schema\"[^}]*\"type\"\\s*:\\s*\"([^\"]+)\"")
-                            .matcher(pb);
-                    if (sm.find()) typeVal = sm.group(1);
-                }
-                boolean hasMin = pb.contains("\"minimum\"");
-                boolean hasMax = pb.contains("\"maximum\"");
-                boolean hasEnum = pb.contains("\"enum\"");
-                boolean isRequired = pb.matches("(?s).*\"required\"\\s*:\\s*true.*");
-                String location = inVal != null ? inVal : "path";
-
-                String descriptor = paramName + " on " + path
-                        + " (" + (typeVal != null ? typeVal : "string")
-                        + ", " + location + (isRequired ? ", required" : ", optional") + ")";
-
-                if (hasEnum) {
-                    // Extract enum values
-                    java.util.regex.Matcher em = java.util.regex.Pattern
-                            .compile("\"enum\"\\s*:\\s*\\[([^\\]]+)\\]").matcher(pb);
-                    String enumVals = em.find() ? em.group(1).replaceAll("\"", "").trim() : "...";
-                    ctx.enumParams.add(paramName + " on " + path + " → enum: [" + enumVals + "]");
-
-                } else if ("integer".equalsIgnoreCase(typeVal) || "number".equalsIgnoreCase(typeVal)) {
-                    if ("query".equalsIgnoreCase(location)) {
-                        ctx.queryParams.add(descriptor);
-                    } else if (!hasMin && !hasMax) {
-                        ctx.integerParamsWithoutBounds.add(descriptor);
-                    }
-                } else {
-                    // string path param without enum
-                    if ("path".equalsIgnoreCase(location)) {
-                        ctx.stringPathParams.add(descriptor);
-                    } else if ("query".equalsIgnoreCase(location)) {
-                        ctx.queryParams.add(descriptor);
-                    }
-                }
-            }
-        }
-    }
-
-    private void extractFromYamlSwagger(String swagger, ApiContextForQuestions ctx) {
-        String[] lines = swagger.split("\n");
-        String currentPath = null;
-        boolean inParams = false;
-        String paramName = null, paramIn = null, paramType = null;
-        boolean paramRequired = false;
-        boolean hasMin = false, hasMax = false, hasEnum = false;
-
-        for (String line : lines) {
-            String trimmed = line.trim();
-            int indent = line.length() - line.stripLeading().length();
-
-            // Detect HTTP method lines (gives us endpoint)
-            if (currentPath != null && indent == 4
-                    && trimmed.matches("(get|post|put|delete|patch):\\s*")) {
-                ctx.endpointLines.add(trimmed.replace(":", "").toUpperCase() + " " + currentPath);
-            }
-
-            // Detect path key (2-space indent, starts with /)
-            if (indent == 2 && trimmed.startsWith("/") && trimmed.endsWith(":")) {
-                // flush pending param
-                flushYamlParam(currentPath, paramName, paramIn, paramType,
-                        paramRequired, hasMin, hasMax, hasEnum, ctx);
-                currentPath = trimmed.substring(0, trimmed.length() - 1);
-                inParams = false; paramName = null;
-                continue;
-            }
-            if (currentPath == null) continue;
-
-            if (trimmed.equals("parameters:")) { inParams = true; continue; }
-            if (inParams && indent <= 4 && !trimmed.startsWith("-")
-                    && !trimmed.startsWith("name") && !trimmed.startsWith("in")
-                    && !trimmed.startsWith("required") && !trimmed.startsWith("type")
-                    && !trimmed.startsWith("minimum") && !trimmed.startsWith("maximum")
-                    && !trimmed.startsWith("enum") && !trimmed.startsWith("schema")
-                    && !trimmed.isEmpty()) {
-                flushYamlParam(currentPath, paramName, paramIn, paramType,
-                        paramRequired, hasMin, hasMax, hasEnum, ctx);
-                paramName = null; inParams = false; continue;
-            }
-            if (!inParams) continue;
-
-            if (trimmed.startsWith("- name:") || trimmed.startsWith("-name:")) {
-                flushYamlParam(currentPath, paramName, paramIn, paramType,
-                        paramRequired, hasMin, hasMax, hasEnum, ctx);
-                paramName = trimmed.replaceFirst(".*name:\\s*", "").trim();
-                paramIn = null; paramType = null; paramRequired = false;
-                hasMin = false; hasMax = false; hasEnum = false;
-            } else if (trimmed.startsWith("name:")) {
-                paramName = trimmed.replaceFirst("name:\\s*", "").trim();
-            } else if (trimmed.startsWith("in:")) {
-                paramIn = trimmed.replaceFirst("in:\\s*", "").trim();
-            } else if (trimmed.startsWith("required:")) {
-                paramRequired = trimmed.contains("true");
-            } else if (trimmed.startsWith("type:")) {
-                paramType = trimmed.replaceFirst("type:\\s*", "").trim();
-            } else if (trimmed.startsWith("minimum:")) {
-                hasMin = true;
-            } else if (trimmed.startsWith("maximum:")) {
-                hasMax = true;
-            } else if (trimmed.startsWith("enum:")) {
-                hasEnum = true;
-            }
-        }
-        flushYamlParam(currentPath, paramName, paramIn, paramType,
-                paramRequired, hasMin, hasMax, hasEnum, ctx);
-    }
-
-    /** YAML 解析輔助：把當前參數存入正確的 context 列表 */
-    private void flushYamlParam(String path, String name, String in, String type,
-                                boolean required, boolean hasMin, boolean hasMax,
-                                boolean hasEnum, ApiContextForQuestions ctx) {
-        if (name == null || path == null) return;
-        String location = in != null ? in : "path";
-        String descriptor = name + " on " + path
-                + " (" + (type != null ? type : "string")
-                + ", " + location + (required ? ", required" : ", optional") + ")";
-
-        if (hasEnum) {
-            ctx.enumParams.add(name + " on " + path + " → enum (values in Swagger)");
-        } else if ("integer".equalsIgnoreCase(type) || "number".equalsIgnoreCase(type)) {
-            if ("query".equalsIgnoreCase(location)) {
-                ctx.queryParams.add(descriptor);
-            } else if (!hasMin && !hasMax) {
-                ctx.integerParamsWithoutBounds.add(descriptor);
-            }
+        List<String> target;
+        String line = descriptor;
+        if (!p.enumValues.isEmpty()) {
+            target = ctx.enumParams;
+            line = p.name + " on " + path + " → enum: " + p.enumValues;
+        } else if ("query".equals(p.in)) {
+            target = ctx.queryParams;
+        } else if (numeric && "path".equals(p.in)) {
+            if (p.minimum != null || p.maximum != null) return;
+            target = ctx.integerParamsWithoutBounds;
+        } else if ("path".equals(p.in)) {
+            target = ctx.stringPathParams;
         } else {
-            if ("path".equalsIgnoreCase(location)) {
-                ctx.stringPathParams.add(descriptor);
-            } else if ("query".equalsIgnoreCase(location)) {
-                ctx.queryParams.add(descriptor);
-            }
+            return;
         }
+        if (!target.contains(line)) target.add(line);
     }
 
-    /** JSON 字串欄位提取輔助 */
-    private String extractJsonStrField(String block, String key) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\"" + key + "\"\\s*:\\s*\"([^\"]+)\"").matcher(block);
-        return m.find() ? m.group(1) : null;
-    }
     /**
      * 輸出格式（每組以 === 分隔）：
-     *   ENDPOINT|GET|/breed/{breed}/images
-     *   Q1|boundary|breed 參數是否有長度限制？|確認邊界值|OPT:valid:合法品種:POSITIVE,...
-     *   Q2|invalid|傳入不存在的 breed 時 API 回傳什麼？||OPT:404:不存在→404:NEGATIVE_4XX,...
+     *   ENDPOINT|GET|/resources/{id}/images
+     *   Q1|boundary|resource 參數是否有長度限制？|確認邊界值|OPT:valid:合法值:POSITIVE,...
+     *   Q2|invalid|傳入不存在的 resource 時 API 回傳什麼？||OPT:404:不存在→404:NEGATIVE_4XX,...
      *   ===
-     *   ENDPOINT|GET|/breeds/list/all
+     *   ENDPOINT|GET|/resources/list
      *   Q1|business|結果為空時回傳 200 還是 204？||OPT:200:永遠200:POSITIVE,...
      *   ===
      */
@@ -1184,61 +900,28 @@ public class InteractiveValidator {
         String qCountStr = (maxQuestionsPerEndpoint <= 0) ? "2~3" : String.valueOf(maxQuestionsPerEndpoint);
 
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是 API 測試設計專家。根據以下 Swagger 規格，為每個 API Endpoint 分別生成 ")
-                .append(qCountStr).append(" 個問題。\n");
-        prompt.append("目的：幫助確認每個 Endpoint 的等價劃分邊界值，決定要生成哪幾種 Scenario。\n\n");
-
-        prompt.append("【等價劃分原則】\n");
-        prompt.append("每個 Endpoint 最多生成三種獨立 Scenario（各自使用不同斷言，絕對不可混合）：\n");
-        prompt.append("  POSITIVE     → 合法輸入，斷言：match [200, 201, 202, 204] contains responseStatus\n");
-        prompt.append("  NEGATIVE_4XX → 用戶端錯誤，斷言：match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        prompt.append("  NEGATIVE_5XX → 伺服器錯誤，斷言：match [500, 502, 503] contains responseStatus\n");
-        prompt.append("  ❌ 禁止在一個 Scenario 中混合 4xx 和 5xx\n\n");
-
-        prompt.append("【問題設計原則】\n");
-        prompt.append("  boundary 類：邊界值（min/max/臨界）\n");
-        prompt.append("  invalid 類：哪些輸入會觸發 4xx（格式錯誤 / 不存在 / 超出範圍）\n");
-        prompt.append("  server 類：是否存在會觸發 5xx 的情境\n");
-        prompt.append("  business 類：API 業務規則（空結果 204 vs 200、成功 201 vs 200 等）\n\n");
+        prompt.append(PromptLibrary.render("interactive/endpoint_questions", "part01", "qCountStr", qCountStr));
 
         // ── Swagger：先提取路徑列表（精簡摘要），再附上完整規格（截略）──────
         // 這樣即使 Swagger 很大，LLM 也能看到所有 Endpoint 名稱
         if (!swaggerContent.isEmpty()) {
             String pathsSummary = extractPathsSummary(swaggerContent);
-            prompt.append("[API Endpoint 列表（完整）]\n").append(pathsSummary).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/endpoint_questions", "part02", "pathsSummary", pathsSummary));
 
             // 完整 Swagger 附上，但較大時只截略不影響路徑清單
             String snip = swaggerContent.length() > 6000
-                    ? swaggerContent.substring(0, 6000) + "\n...(規格截略，以上 Endpoint 列表為準)" : swaggerContent;
-            prompt.append("[Swagger 完整規格（供問題設計參考）]\n").append(snip).append("\n\n");
+                    ? swaggerContent.substring(0, 6000) + PromptLibrary.get("shared/fragments", "truncated_spec") : swaggerContent;
+            prompt.append(PromptLibrary.render("interactive/endpoint_questions", "part03", "snip", snip));
         }
         if (!odgContent.isEmpty())
-            prompt.append("[ODG 操作描述]\n").append(odgContent).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/endpoint_questions", "part04", "odgContent", odgContent));
         if (!karateContent.isEmpty()) {
             String snip = karateContent.length() > 1500
-                    ? karateContent.substring(0, 1500) + "\n...(截略)" : karateContent;
-            prompt.append("[目前 Karate 腳本（參考用）]\n").append(snip).append("\n\n");
+                    ? karateContent.substring(0, 1500) + PromptLibrary.get("shared/fragments", "truncated") : karateContent;
+            prompt.append(PromptLibrary.render("interactive/endpoint_questions", "part05", "snip", snip));
         }
 
-        prompt.append("[輸出格式] 針對【API Endpoint 列表】中的每一個 Endpoint 都要輸出一組，以 === 分隔：\n");
-        prompt.append("ENDPOINT|METHOD|/actual/path/{param}\n");
-        prompt.append("Q1|topic|問題文字|提示|OPT:值:說明:EP類型,...\n");
-        prompt.append("Q2|topic|問題文字|提示|OPT:值:說明:EP類型,...\n");
-        prompt.append("===\n");
-        prompt.append("EP 類型只能是：POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX\n");
-        prompt.append("OPT 欄可留空，但第 5 個 | 要保留（格式：Q1|topic|text|hint|）\n");
-        prompt.append("⚠️ 必須為每個 Endpoint 各自輸出一組，不能只輸出部分 Endpoint\n\n");
-
-        // 通用格式示意（不綁特定 API）
-        prompt.append("[輸出格式示意]\n");
-        prompt.append("ENDPOINT|GET|/{resourceType}/{resourceId}\n");
-        prompt.append("Q1|invalid|傳入不存在的 {resourceId} 時 API 回傳什麼狀態碼？|查看 Swagger responses|OPT:notFound:不存在→404:NEGATIVE_4XX,OPT:badFormat:格式錯誤→400:NEGATIVE_4XX\n");
-        prompt.append("Q2|boundary|{resourceId} 參數是否有長度或格式限制？|查看 Swagger schema|OPT:validMin:最短合法值:POSITIVE,OPT:tooLong:超過最大長度:NEGATIVE_4XX\n");
-        prompt.append("===\n");
-        prompt.append("ENDPOINT|GET|/resources\n");
-        prompt.append("Q1|business|此 Endpoint 結果為空時回傳 200（含空陣列）還是 204？||OPT:200:永遠200:POSITIVE,OPT:204:空時204:POSITIVE\n");
-        prompt.append("===\n\n");
-        prompt.append("現在請根據上方【API Endpoint 列表】，為每個 Endpoint 生成問題：\n");
+        prompt.append(PromptLibrary.get("interactive/endpoint_questions", "part06"));
 
         try {
             ChatResponse resp = chatModel.call(new Prompt(prompt.toString()));
@@ -1301,7 +984,7 @@ public class InteractiveValidator {
             }
         }
         return sb.length() > 0 ? sb.toString().trim()
-                : "(無法從 Swagger 提取路徑，請依規格內容判斷)";
+                : PromptLibrary.get("shared/fragments", "no_paths");
     }
 
     /** 解析 LLM 回傳的 Endpoint 分組問題格式 */
@@ -1398,10 +1081,10 @@ public class InteractiveValidator {
      * LLM 分析所有回答，為每個 Endpoint 判斷要生成哪幾個 Scenario（2xx / 4xx / 5xx）。
      *
      * 輸出格式（每個 Endpoint 一塊，以 --- 分隔）：
-     *   ENDPOINT|GET /breed/{breed}/images
-     *   REASONING|因為有不存在的 breed 會 404，且有長度限制會 400，5xx 不太可能
-     *   GROUP|POSITIVE|retriever,bulldog,hound|valid breed names
-     *   GROUP|NEGATIVE_4XX|nonexistentbreed,,!@#$%,aaa...200字|invalid breed input
+     *   ENDPOINT|GET /resources/{id}/images
+     *   REASONING|因為有不存在的 resource 會 404，且有長度限制會 400，5xx 不太可能
+     *   GROUP|POSITIVE|value1,value2,value3|valid resource names
+     *   GROUP|NEGATIVE_4XX|nonexistentvalue,,!@#$%,aaa...200字|invalid resource input
      *   ---
      */
     private List<ScenarioPlanForEndpoint> judgeScenarioPlans(
@@ -1410,88 +1093,26 @@ public class InteractiveValidator {
             String swaggerContent) {
 
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是 Karate 測試計畫專家。根據使用者對每個 API Endpoint 的回答，\n");
-        prompt.append("判斷每個 Endpoint 應該生成哪幾種獨立的 Scenario，並給出具體的 Examples 值。\n\n");
-
-        prompt.append("【斷言規則（每種等價類別必須各自獨立 Scenario，不可混合）】\n");
-        prompt.append("  POSITIVE     → Then match [200, 201, 202, 204] contains responseStatus\n");
-        prompt.append("  NEGATIVE_4XX → Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        prompt.append("  NEGATIVE_5XX → Then match [500, 502, 503] contains responseStatus\n");
-        prompt.append("  ❌ 同一個 Scenario 絕對不能同時含有 4xx 和 5xx 的 Examples\n\n");
-
-        prompt.append("【使用者問答記錄】\n\n");
+        prompt.append(PromptLibrary.get("interactive/scenario_plans", "part01"));
         for (int i = 0; i < groups.size(); i++) {
             EndpointQuestionGroup g   = groups.get(i);
             Map<String, String> ans   = i < groupAnswers.size()
                     ? groupAnswers.get(i) : new LinkedHashMap<>();
-            prompt.append("Endpoint: ").append(g.endpointKey).append("\n");
+            prompt.append(PromptLibrary.render("interactive/scenario_plans", "part02", "g_endpointKey", g.endpointKey));
             for (Question q : g.questions) {
-                String a = ans.getOrDefault(q.id, "(未回答)");
-                prompt.append("  Q(").append(q.topic).append("): ").append(q.text).append("\n");
-                prompt.append("  A: ").append(a).append("\n");
+                String a = ans.getOrDefault(q.id, PromptLibrary.get("shared/fragments", "unanswered"));
+                prompt.append(PromptLibrary.render("interactive/scenario_plans", "part03", "q_topic", q.topic, "q_text", q.text, "a", a));
             }
-            prompt.append("\n");
+            prompt.append(PromptLibrary.get("interactive/scenario_plans", "part04"));
         }
 
         if (!swaggerContent.isEmpty()) {
             String snip = swaggerContent.length() > 2000
-                    ? swaggerContent.substring(0, 2000) + "\n...(截略)" : swaggerContent;
-            prompt.append("[Swagger 規格（參考）]\n").append(snip).append("\n\n");
+                    ? swaggerContent.substring(0, 2000) + PromptLibrary.get("shared/fragments", "truncated") : swaggerContent;
+            prompt.append(PromptLibrary.render("interactive/scenario_plans", "part05", "snip", snip));
         }
 
-        prompt.append("[輸出格式] 每個 Endpoint 一塊，以 --- 分隔：\n");
-        prompt.append("ENDPOINT|METHOD /path\n");
-        prompt.append("REASONING|一句話說明判斷理由\n");
-        prompt.append("GROUP|EP類型|example1,example2,...|Scenario 名稱後綴\n");
-        prompt.append("（可有 1~3 個 GROUP 行，視需要而定）\n");
-        prompt.append("---\n\n");
-
-        prompt.append("╔══════════════════════════════════════════════════════════════╗\n");
-        prompt.append("║  ★ 強制 Examples 最低數量（最重要規則，必須達到）           ║\n");
-        prompt.append("╚══════════════════════════════════════════════════════════════╝\n\n");
-
-        prompt.append("有路徑參數的端點（path 含 {}）：\n");
-        prompt.append("  POSITIVE GROUP：examples 欄位必須至少 10 個值（逗號分隔）\n");
-        prompt.append("    必須覆蓋：\n");
-        prompt.append("      ① 2~3 個最典型的正常輸入\n");
-        prompt.append("      ② 邊界值下界（最小合法值）\n");
-        prompt.append("      ③ 邊界值上界（最大合法值）\n");
-        prompt.append("      ④ 大小寫不同的合法變體（如 us, US, Us）\n");
-        prompt.append("      ⑤ 不同的有效資料樣本（不同 country code / ID / 年份 / 名稱）\n");
-        prompt.append("      ⑥ 中間值（非邊界的普通合法值）\n");
-        prompt.append("      → 合計必須 ≥ 10 個值，不足則繼續補充直到 10 個以上\n\n");
-        prompt.append("  NEGATIVE_4XX GROUP：examples 欄位必須至少 5 個值（逗號分隔）\n");
-        prompt.append("    必須覆蓋（各至少 1 個）：\n");
-        prompt.append("      ① 不存在的資源識別碼（如 nonexistentXX, unknownval）→ 404\n");
-        prompt.append("      ② 格式錯誤（如純數字當字串碼，或字母當數字參數）→ 400/422\n");
-        prompt.append("      ③ 超出範圍（如 year=1800, year=9999, year=abcde）→ 400/422\n");
-        prompt.append("      ④ 特殊字元（用 URL-safe 的無效組合：如 ZZZZ, 0000, XX99）→ 400/404\n");
-        prompt.append("      ⑤ 明顯不合規格的長字串（averylongstringexceedingnormallimit）→ 400\n");
-        prompt.append("      → 合計必須 ≥ 5 個值，不足則繼續補充直到 5 個以上\n\n");
-
-        prompt.append("固定路徑端點（path 無 {}）：\n");
-        prompt.append("  只生成一個 POSITIVE GROUP，examples 欄位填 (none)（不使用 Outline）\n\n");
-
-        prompt.append("[其他規則]\n");
-        prompt.append("  - 如果使用者說「不太可能」5xx，就不加 NEGATIVE_5XX 的 GROUP\n");
-        prompt.append("  - examples 用逗號分隔，所有值必須是能組成合法 URL 的純英文/數字字串\n");
-        prompt.append("  - ❌ 禁止：''（空字串）、!@#$%（特殊符號）、任何 JS 運算式\n");
-        prompt.append("  - ❌ 禁止空格出現在 example 值內（URL path segment 不允許空格）\n");
-        prompt.append("  - 超長字串直接拼英文：averylongstringexceedingnormallimitfortest\n");
-        prompt.append("  - POSITIVE 的 examples 只放合法值；NEGATIVE_4XX 只放無效值\n");
-        prompt.append("  - ❌ 禁止 POSITIVE examples 少於 10 個（有路徑參數的端點）\n");
-        prompt.append("  - ❌ 禁止 NEGATIVE_4XX examples 少於 5 個\n\n");
-
-        prompt.append("[範例輸出]\n");
-        prompt.append("ENDPOINT|GET /country/{countryCode}\n");
-        prompt.append("REASONING|countryCode 合法時 200，不存在或格式錯誤時 404/400，5xx 不太可能\n");
-        prompt.append("GROUP|POSITIVE|US,DE,JP,GB,FR,CA,AU,TW,KR,BR,IN,MX,IT,ES,CN|valid country codes\n");
-        prompt.append("GROUP|NEGATIVE_4XX|XX,ZZ,countryCode,abc,123,invalidcode,ZZZZ,A0,D3,averylongstringexceedinglimit|invalid country code (not found / bad format)\n");
-        prompt.append("---\n");
-        prompt.append("ENDPOINT|GET /items\n");
-        prompt.append("REASONING|無路徑參數，永遠 200，不需要負向 Scenario\n");
-        prompt.append("GROUP|POSITIVE|(none)|list all items\n");
-        prompt.append("---\n");
+        prompt.append(PromptLibrary.get("interactive/scenario_plans", "part06"));
 
         try {
             ChatResponse resp = chatModel.call(new Prompt(prompt.toString()));
@@ -1817,49 +1438,27 @@ public class InteractiveValidator {
     private List<Question> generateQuestions(String karateContent,
                                              String swaggerContent, String odgContent) {
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是一個 API 測試專家。根據以下資料，生成 3~5 個最重要的問題，\n");
-        prompt.append("幫助確認 Karate 測試腳本的等價劃分邊界值和負向案例。\n\n");
-
-        prompt.append("【重要：等價劃分斷言規則】\n");
-        prompt.append("負向測試必須分為兩個不同的等價類別，不可混用：\n");
-        prompt.append("  NEGATIVE_4XX → 用戶端錯誤（無效輸入、不存在資源、格式錯誤）\n");
-        prompt.append("    斷言：match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        prompt.append("  NEGATIVE_5XX → 伺服器錯誤（服務異常、第三方依賴失敗）\n");
-        prompt.append("    斷言：match [500, 502, 503] contains responseStatus\n");
-        prompt.append("  ❌ 禁止混合：match [400, 500] — 4xx 和 5xx 屬於不同等價類別\n\n");
-
-        prompt.append("每個問題聚焦在：\n");
-        prompt.append("  1. 邊界值（boundary）：參數的最大值、最小值、臨界點\n");
-        prompt.append("  2. 無效案例（invalid）：什麼輸入 API 會拒絕（4xx）vs 伺服器錯誤（5xx）\n");
-        prompt.append("  3. 業務規則（business）：API 的特殊回傳行為\n");
-        prompt.append("  4. 格式規則（format）：枚舉值、字串格式\n\n");
+        prompt.append(PromptLibrary.get("interactive/questions", "part01"));
 
         if (!swaggerContent.isEmpty()) {
             String snippet = swaggerContent.length() > 3000
-                    ? swaggerContent.substring(0, 3000) + "\n...(截略)"
+                    ? swaggerContent.substring(0, 3000) + PromptLibrary.get("shared/fragments", "truncated")
                     : swaggerContent;
-            prompt.append("[Swagger 規格]\n").append(snippet).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/questions", "part02", "snippet", snippet));
         }
 
         if (!odgContent.isEmpty()) {
-            prompt.append("[ODG 操作描述]\n").append(odgContent).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/questions", "part03", "odgContent", odgContent));
         }
 
         if (!karateContent.isEmpty()) {
             String snippet = karateContent.length() > 2000
-                    ? karateContent.substring(0, 2000) + "\n...(截略)"
+                    ? karateContent.substring(0, 2000) + PromptLibrary.get("shared/fragments", "truncated")
                     : karateContent;
-            prompt.append("[目前 Karate 腳本（Stage 1 修正後）]\n").append(snippet).append("\n\n");
+            prompt.append(PromptLibrary.render("interactive/questions", "part04", "snippet", snippet));
         }
 
-        prompt.append("[輸出格式] 每個問題一行，格式嚴格如下（| 分隔）：\n");
-        prompt.append("Q1|boundary|問題文字|提示文字|OPT:選項值:選項說明:EP類型,...\n");
-        prompt.append("EP 類型只能是：POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX\n");
-        prompt.append("OPT 欄可留空，但 | 要保留\n\n");
-        prompt.append("[範例輸出]\n");
-        prompt.append("Q1|boundary|/{resourceId} 的路徑參數是否有長度或格式限制？|確認邊界值|OPT:validValue:合法值（如典型正常輸入）:POSITIVE,OPT:tooLong:超長字串（50字元以上）:NEGATIVE_4XX\n");
-        prompt.append("Q2|invalid|傳入不存在的資源 ID 時 API 回傳什麼狀態碼？|查看錯誤狀態碼|OPT:notFound404:不存在回傳 404:NEGATIVE_4XX,OPT:badFormat400:格式錯誤回傳 400:NEGATIVE_4XX,OPT:serverError500:伺服器異常:NEGATIVE_5XX\n");
-        prompt.append("Q3|business|查詢結果為空時 API 回傳 204 還是 200？|確認空資料行為|OPT:always200:永遠回傳 200 含空物件:POSITIVE,OPT:empty204:空時回傳 204:POSITIVE\n");
+        prompt.append(PromptLibrary.get("interactive/questions", "part05"));
 
         try {
             ChatResponse response = chatModel.call(new Prompt(prompt.toString()));
@@ -1880,7 +1479,7 @@ public class InteractiveValidator {
         List<Question> questions = new ArrayList<>();
         for (String line : raw.split("\n")) {
             line = line.trim();
-            if (line.isEmpty() || !line.startsWith("Q")) continue;
+            if (!line.matches("^Q\\d+\\s*\\|.*")) continue;
             String[] parts = line.split("\\|", 5);
             if (parts.length < 3) continue;
 
@@ -1903,31 +1502,19 @@ public class InteractiveValidator {
                     optStr = optStr.trim();
                     if (!optStr.startsWith("OPT:")) continue;
                     String inner = optStr.substring(4); // 去掉 "OPT:"
-                    String[] optParts = inner.split(":", 3);
+                    int firstColon = inner.indexOf(':');
+                    if (firstColon < 0) continue;
 
-                    String value, label, epTypeStr;
-                    if (optParts.length >= 3) {
-                        // 標準格式：val:label:EP_TYPE
-                        value     = optParts[0].trim();
-                        label     = optParts[1].trim();
-                        epTypeStr = optParts[2].trim();
-                    } else if (optParts.length == 2) {
-                        // Arrow 格式：val:label → EP_TYPE
-                        value = optParts[0].trim();
-                        String labelAndEp = optParts[1].trim();
-                        // 嘗試從 label 尾部提取 → EP_TYPE
-                        java.util.regex.Matcher arrowM = java.util.regex.Pattern
-                                .compile("→\\s*(POSITIVE|NEGATIVE_4XX|NEGATIVE_5XX)\\s*$")
-                                .matcher(labelAndEp);
-                        if (arrowM.find()) {
-                            epTypeStr = arrowM.group(1);
-                            label = labelAndEp.substring(0, arrowM.start()).trim();
-                        } else {
-                            continue; // 無法解析，跳過
-                        }
-                    } else {
-                        continue;
-                    }
+                    // val:label:EP_TYPE 或 val:label → EP_TYPE。
+                    // EP 類型一定在最後面，label 本身可以有冒號（例如「不存在: 回 404」）
+                    String value = inner.substring(0, firstColon).trim();
+                    java.util.regex.Matcher epM = java.util.regex.Pattern
+                            .compile("^(.*)(?::|→)\\s*(POSITIVE|NEGATIVE_4XX|NEGATIVE_5XX)\\s*$",
+                                    java.util.regex.Pattern.DOTALL)
+                            .matcher(inner.substring(firstColon + 1));
+                    if (!epM.matches()) continue;
+                    String label = epM.group(1).trim();
+                    String epTypeStr = epM.group(2);
 
                     try {
                         EpType epType = EpType.valueOf(epTypeStr.trim());
@@ -2010,54 +1597,28 @@ public class InteractiveValidator {
      */
     public String buildEnrichedPromptWithOptions(String swaggerContent, String odgContent,
                                                  Map<String, String> answers,
-                                                 Map<String, QuestionOption> selectedOptions,
+                                                 Map<String, List<QuestionOption>> selectedOptions,
                                                  Map<String, String> questionTopics) {
         StringBuilder sb = new StringBuilder();
+        boolean userAnswered = false;
+        boolean confirmed5xx = false;
 
-        sb.append("【使用者確認的等價劃分規則 — 優先於 Swagger 推論，LLM 必須嚴格遵守】\n\n");
-
-        // ── 區塊 0：硬性規則（不受使用者回答影響，永遠套用）─────────────────
-        // 這些規則是 Karate 測試生成的基礎，任何使用者回答都不能覆蓋它們
-        sb.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        sb.append("║  ★ 硬性規則（最高優先，任何情況下都不可違反）                  ║\n");
-        sb.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-
-        sb.append("硬性規則 1 — 「資源不存在」永遠是 NEGATIVE_4XX（404），不是 5xx：\n");
-        sb.append("  ❌ 禁止：把「不存在的資源 ID」等「資源不存在」的 Scenario 斷言寫成 match [500, 502, 503]\n");
-        sb.append("  ✅ 正確：match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        sb.append("  理由：HTTP 404 Not Found 是 4xx 用戶端錯誤，不是伺服器崩潰（5xx）\n\n");
-
-        sb.append("硬性規則 2 — 「無效格式值」和「超出範圍值」只能放進負向 Examples，不能放正向：\n");
-        sb.append("  ❌ 禁止：在正向 Scenario Outline 的 Examples 裡放 year=10000、year=abcde、\n");
-        sb.append("           year=1899、country=XX 等明顯無效的值\n");
-        sb.append("  ✅ 正確：正向 Examples 只放 API 能正常處理的合法值（如 2023、2024、US、DE）\n");
-        sb.append("  ✅ 正確：無效值只出現在「4xx 負向 Scenario Outline」的 Examples\n");
-        sb.append("  理由：混入無效值的正向 Scenario 會得到 400/404/500，永遠不通過\n\n");
-
-        sb.append("硬性規則 3 — 5xx Scenario 只在以下情況生成：\n");
-        sb.append("  ✅ 使用者明確說「這個 API 可能因為伺服器問題（DB 斷線、OOM）回 500」\n");
-        sb.append("  ❌ 禁止：因為「輸入不合法」就生成 5xx Scenario\n");
-        sb.append("  ❌ 禁止：不確定時就生成 5xx Scenario（預設不生成）\n\n");
-
-        sb.append("硬性規則 4 — 斷言清單的三個等價類別絕對不可混合：\n");
-        sb.append("  POSITIVE     → Then match [200, 201, 202, 204] contains responseStatus\n");
-        sb.append("  NEGATIVE_4XX → Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        sb.append("  NEGATIVE_5XX → Then match [500, 502, 503] contains responseStatus\n");
-        sb.append("  ❌ 禁止 match [400, 500]、match [200, 404]、match [400, 401, 500] 等混合清單\n\n");
+        sb.append(PromptLibrary.get("interactive/enriched_prompt", "part01"));
 
         // ── 區塊 1：把每個回答翻譯成具體的測試生成指令 ──────────────────────
         if (!answers.isEmpty()) {
-            sb.append("═══ 使用者回答 → 具體測試生成指令 ═══\n\n");
+            sb.append(PromptLibrary.get("interactive/enriched_prompt", "part02"));
 
             for (Map.Entry<String, String> entry : answers.entrySet()) {
                 String qId  = entry.getKey();
                 String ans  = entry.getValue();
                 if (ans == null || ans.trim().isEmpty() || ans.contains("[使用者未回答")) continue;
+                userAnswered = true;
 
-                QuestionOption opt    = selectedOptions.get(qId);
+                List<QuestionOption> opts = selectedOptions.getOrDefault(qId, Collections.emptyList());
                 String topic          = questionTopics.getOrDefault(qId, "");
 
-                sb.append("── ").append(qId).append(" ──\n");
+                sb.append(PromptLibrary.render("interactive/enriched_prompt", "part03", "qId", qId));
 
                 // 嘗試從括號格式提取所有選項 value（多選情況）
                 java.util.regex.Matcher bracketM = java.util.regex.Pattern
@@ -2072,113 +1633,46 @@ public class InteractiveValidator {
                         .compile("\\[EP類別:([^\\]]+)\\]").matcher(ans);
                 String bracketEpType = epBracketM.find() ? epBracketM.group(1).trim() : null;
 
-                if (opt != null) {
-                    // 有明確匹配的選項物件
-                    sb.append("  使用者選擇：").append(opt.label).append("\n");
-                    sb.append("  EP 類型：").append(opt.epType.name()).append("\n");
-                    sb.append("  Karate 斷言：Then ").append(epTypeToAssertion(opt.epType)).append("\n");
-                    sb.append(buildTopicSpecificInstruction(topic, opt, ans));
+                if (!opts.isEmpty()) {
+                    // 有明確匹配的選項物件（多選時每一個都要交代）
+                    for (QuestionOption opt : opts) {
+                        sb.append(PromptLibrary.render("interactive/enriched_prompt", "part04", "opt_label", opt.label, "value2", opt.epType.name(), "value3", epTypeToAssertion(opt.epType), "value4", buildTopicSpecificInstruction(topic, opt, ans)));
+                        if (opt.epType == EpType.NEGATIVE_5XX
+                                && !isClientErrorMisclassifiedAs5xx(opt.value, opt.label)) confirmed5xx = true;
+                    }
+                    // 使用者自己打的補充（前端把它和選項串在一起送來）
+                    String extra = ans.replaceAll("\\[(EP類別|選項):[^\\]]*\\]", "").trim();
+                    if (ans.contains("[") && !extra.isEmpty())
+                        sb.append(PromptLibrary.render("interactive/enriched_prompt", "part05", "extra", extra));
                 } else if (bracketEpType != null) {
+                    if (bracketEpType.contains(EpType.NEGATIVE_5XX.name())) confirmed5xx = true;
                     // 括號格式但 selectedOptions 沒有對應 QuestionOption（例如選了多個 value）
-                    sb.append("  使用者 EP 類別：").append(bracketEpType).append("\n");
+                    sb.append(PromptLibrary.render("interactive/enriched_prompt", "part06", "bracketEpType", bracketEpType));
                     if (!selectedValues.isEmpty())
-                        sb.append("  選擇的選項值：").append(String.join(", ", selectedValues)).append("\n");
+                        sb.append(PromptLibrary.render("interactive/enriched_prompt", "part07", "value1", String.join(", ", selectedValues)));
                     // 依 EP 類別決定斷言
                     try {
                         EpType ep = EpType.valueOf(bracketEpType);
-                        sb.append("  Karate 斷言：Then ").append(epTypeToAssertion(ep)).append("\n");
-                        sb.append("  → 識別為 ").append(ep.name())
-                                .append(" 情境，斷言使用：").append(epTypeToAssertion(ep)).append("\n");
+                        sb.append(PromptLibrary.render("interactive/enriched_prompt", "part08", "value1", epTypeToAssertion(ep), "value2", ep.name()));
                     } catch (IllegalArgumentException ignored) {
-                        sb.append("  → 請依此說明決定 EP 類型和斷言方向\n");
+                        sb.append(PromptLibrary.get("interactive/enriched_prompt", "part09"));
                     }
 
                 } else {
                     // 純自由輸入（無括號格式，無匹配選項）
-                    sb.append("  使用者說明：").append(ans).append("\n");
-                    sb.append("  ").append(buildFreeTextInstruction(topic, ans)).append("\n");
+                    sb.append(PromptLibrary.render("interactive/enriched_prompt", "part10", "ans", ans, "value2", buildFreeTextInstruction(topic, ans)));
+                    if (freeTextMeans5xx(ans)) confirmed5xx = true;
                 }
-                sb.append("\n");
+                sb.append(PromptLibrary.get("interactive/enriched_prompt", "part11"));
             }
         }
 
+        if (userAnswered) sb.append(PromptLibrary.render("interactive/enriched_prompt", "part12", "MARKER_USER_ANSWERED", MARKER_USER_ANSWERED));
+        if (confirmed5xx) sb.append(PromptLibrary.render("interactive/enriched_prompt", "part13", "MARKER_USER_CONFIRMED_5XX", MARKER_USER_CONFIRMED_5XX));
+        if (userAnswered) sb.append(PromptLibrary.get("interactive/enriched_prompt", "part14"));
+
         // ── 區塊 2：強制斷言規則（再次重申）───────────────────────────────────
-        sb.append("═══ 斷言規則（強制，不可混合）═══\n\n");
-        sb.append("POSITIVE     → Then ").append(STATUS_POSITIVE).append("\n");
-        sb.append("NEGATIVE_4XX → Then ").append(STATUS_NEG_4XX).append("\n");
-        sb.append("NEGATIVE_5XX → Then ").append(STATUS_NEG_5XX).append("\n");
-        sb.append("❌ 4xx 和 5xx 必須在不同 Scenario，不可出現在同一個 match 清單\n");
-        sb.append("❌ 正向和負向必須在不同 Scenario\n\n");
-
-        // ── 區塊 3：4xx / 5xx 使用情境 ──────────────────────────────────────
-        sb.append("4xx 適用情境（用戶端輸入錯誤，以下情況一律用 NEGATIVE_4XX）：\n");
-        sb.append("  • 資源不存在（404 Not Found）← 最常見的誤判！這是 4xx 不是 5xx\n");
-        sb.append("  • 參數格式錯誤（字串傳給整數型參數、特殊字元等）\n");
-        sb.append("  • 參數值超出合法範圍（超過 min/max）\n");
-        sb.append("  • 必填參數缺失\n\n");
-        sb.append("5xx 適用情境（伺服器基礎設施問題，不因使用者輸入而觸發）：\n");
-        sb.append("  • 資料庫連線中斷\n");
-        sb.append("  • 第三方服務崩潰\n");
-        sb.append("  • 記憶體不足（OOM）\n");
-        sb.append("  • 預設：不生成 5xx Scenario，除非使用者明確確認\n\n");
-
-        // ── 區塊 4：固定路徑 endpoint 規則 + 強制 Examples 數量規定 ───────────
-        sb.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        sb.append("║  ★ Scenario 生成規則（必須遵守 Examples 最低數量）              ║\n");
-        sb.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-
-        sb.append("結構規則：\n");
-        sb.append("  固定路徑（無 path param）→ 只生成正向 Scenario，禁止負向。\n");
-        sb.append("  有 path param → 生成正向 Outline + 4xx 負向 Outline（5xx 僅在確認後生成）。\n");
-        sb.append("  每條 path 最多一個正向、一個 4xx 負向、一個 5xx 負向 Scenario，禁止重複。\n\n");
-
-        sb.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        sb.append("║  ★ 強制 Examples 最低數量（最重要，違反即重新生成）             ║\n");
-        sb.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-
-        sb.append("每個端點的每種 Scenario Outline 的 Examples 數量強制要求：\n\n");
-
-        sb.append("【正向 Scenario（POSITIVE / 2xx）】\n");
-        sb.append("  ✅ 最少 10 筆 Examples（強制），最多不限\n");
-        sb.append("  正向 Examples 必須覆蓋以下類別（每類至少 1~2 筆）：\n");
-        sb.append("    ① 最典型的正常輸入（API 最常見用途）\n");
-        sb.append("    ② 邊界值下界（最小合法值）\n");
-        sb.append("    ③ 邊界值上界（最大合法值）\n");
-        sb.append("    ④ 大小寫變體（如果參數是字串且 API 不區分大小寫）\n");
-        sb.append("    ⑤ 不同有效資料樣本（例如不同國家碼、不同 ID、不同年份）\n");
-        sb.append("    ⑥ 中間值（非邊界的普通合法值）\n");
-        sb.append("    ⑦ 特殊合法格式（如帶連字號、帶底線的合法字串）\n");
-        sb.append("  ❌ 禁止正向 Examples 少於 10 筆\n");
-        sb.append("  ❌ 禁止在正向 Examples 放任何無效值（格式錯誤 / 超出範圍 / 不存在資源）\n\n");
-
-        sb.append("【4xx 負向 Scenario（NEGATIVE_4XX）】\n");
-        sb.append("  ✅ 最少 5 筆 Examples（強制），最多不限\n");
-        sb.append("  4xx 負向 Examples 必須覆蓋以下類別（每類至少 1 筆）：\n");
-        sb.append("    ① 不存在的資源識別碼（→ 404）\n");
-        sb.append("    ② 格式完全錯誤的值（如數字參數傳字串，→ 400/422）\n");
-        sb.append("    ③ 超出範圍的值（太大 / 太小，→ 400/422）\n");
-        sb.append("    ④ 特殊字元或空白混入（如 !, @, #, space，→ 400）\n");
-        sb.append("    ⑤ 空字串以外的非法字串（如 null 字面值、純數字當字串等）\n");
-        sb.append("  ❌ 禁止 4xx 負向 Examples 少於 5 筆\n");
-        sb.append("  ❌ 禁止在 4xx 負向 Examples 放任何合法的正常值\n\n");
-
-        sb.append("【5xx 負向 Scenario（NEGATIVE_5XX）】\n");
-        sb.append("  僅在使用者明確確認有 5xx 情境時生成。\n");
-        sb.append("  若生成，最少 3 筆 Examples，代表不同的觸發伺服器錯誤的輸入場景。\n\n");
-
-        sb.append("【固定路徑（無 path param）的端點】\n");
-        sb.append("  只生成一個不帶 Examples 的 Scenario（非 Outline），測試一次即可。\n\n");
-
-        sb.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        sb.append("║  補強後 Swagger 的端點：不得因 Swagger 原本缺少資訊而減少數量  ║\n");
-        sb.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-        sb.append("  → Swagger 補強已完成，資訊已補充完整\n");
-        sb.append("  → 即使原始 Swagger 缺少 4xx response 定義 / parameter description / example，\n");
-        sb.append("     仍必須生成足量 Examples（正向 ≥10 筆，4xx 負向 ≥5 筆）\n");
-        sb.append("  → 使用合理推論填補缺失資訊，不以「Swagger 不完整」為由減少 Scenario\n\n");
-
-        sb.append("如果使用者未回答某個問題，依 Swagger 規格的 minimum / maximum / enum 推論，\n");
-        sb.append("仍須達到上述最低 Examples 數量要求。\n\n");
+        sb.append(PromptLibrary.render("interactive/enriched_prompt", "part15", "STATUS_POSITIVE", STATUS_POSITIVE, "STATUS_NEG_4XX", STATUS_NEG_4XX, "STATUS_NEG_5XX", STATUS_NEG_5XX));
 
         return sb.toString();
     }
@@ -2196,71 +1690,57 @@ public class InteractiveValidator {
                 if (answerText.toLowerCase().contains("wrong") ||
                         answerText.toLowerCase().contains("remove") ||
                         answerText.toLowerCase().contains("incorrect")) {
-                    inst.append("  ⚠️  部分 endpoint 路徑不正確，請移除或修正下列路徑後再生成：\n");
-                    inst.append("      使用者說明：").append(label).append("\n");
-                    inst.append("  指令：只測試使用者確認正確的 endpoint，移除錯誤路徑的 Scenario。\n");
+                    inst.append(PromptLibrary.render("interactive/enriched_prompt", "part16", "label", label));
                 } else {
-                    inst.append("  ✅ 所有 endpoint 路徑已確認正確，可以全部測試。\n");
+                    inst.append(PromptLibrary.get("interactive/enriched_prompt", "part17"));
                 }
                 break;
 
             case "boundary":
-                inst.append("  指令：").append(label).append("\n");
+                inst.append(PromptLibrary.render("interactive/enriched_prompt", "part18", "label", label));
                 if (opt.epType == EpType.POSITIVE) {
-                    inst.append("  → 正向 Examples 值從此範圍內選取\n");
-                    inst.append("  → 不要使用此範圍以外的值作為正向 Examples\n");
+                    inst.append(PromptLibrary.get("interactive/enriched_prompt", "part19"));
                 } else if (opt.epType == EpType.NEGATIVE_4XX) {
-                    inst.append("  → 4xx 負向 Examples 使用超出此範圍的值\n");
+                    inst.append(PromptLibrary.get("interactive/enriched_prompt", "part20"));
                 }
                 break;
 
             case "query_param":
-                inst.append("  指令：").append(label).append("\n");
+                inst.append(PromptLibrary.render("interactive/enriched_prompt", "part21", "label", label));
                 if (opt.epType == EpType.POSITIVE) {
-                    inst.append("  → query param 只使用合法值（不傳 0 或負數）\n");
+                    inst.append(PromptLibrary.get("interactive/enriched_prompt", "part22"));
                 } else if (opt.epType == EpType.NEGATIVE_4XX) {
-                    inst.append("  → query param 傳入非法值（0、負數、或超出範圍）時預期 4xx\n");
-                    inst.append("  → 如果 query param 是可選的，不傳該 param 視為正向（API 有預設值）\n");
+                    inst.append(PromptLibrary.get("interactive/enriched_prompt", "part23"));
                 }
                 break;
 
             case "invalid":
-                inst.append("  指令：").append(label).append("\n");
+                inst.append(PromptLibrary.render("interactive/enriched_prompt", "part24", "label", label));
                 if (opt.epType == EpType.NEGATIVE_5XX) {
                     // 純 HTTP 語義判斷：只看 option.value 和 label 有沒有 4xx 相關的
-                    // HTTP 標準詞彙，不依賴任何 API 特定業務詞彙（country / breed 等）
+                    // HTTP 標準詞彙，不依賴任何 API 特定業務詞彙（code / resource 等）
                     boolean isClientError = isClientErrorMisclassifiedAs5xx(opt.value, label);
                     if (isClientError) {
-                        inst.append("  ⚠️  自動修正：此情境屬於用戶端錯誤（HTTP 4xx），不是伺服器錯誤（5xx）。\n");
-                        inst.append("  → 已覆蓋為 NEGATIVE_4XX\n");
-                        inst.append("  → 斷言使用：").append(STATUS_NEG_4XX).append("\n");
-                        inst.append("  → 不生成 5xx Scenario 用於此情境\n");
+                        inst.append(PromptLibrary.render("interactive/enriched_prompt", "part25", "STATUS_NEG_4XX", STATUS_NEG_4XX));
                     } else {
-                        inst.append("  → 無效輸入觸發伺服器錯誤，預期 5xx\n");
-                        inst.append("  → 使用 5xx 全集斷言：").append(STATUS_NEG_5XX).append("\n");
-                        inst.append("  → 加上 # API_BUG 注解（無效輸入回 5xx 是 API 異常行為）\n");
+                        inst.append(PromptLibrary.render("interactive/enriched_prompt", "part26", "STATUS_NEG_5XX", STATUS_NEG_5XX));
                     }
                 } else if (opt.epType == EpType.NEGATIVE_4XX) {
-                    inst.append("  → 無效輸入預期 4xx（包含 404 Not Found）\n");
-                    inst.append("  → 使用 4xx 全集斷言：").append(STATUS_NEG_4XX).append("\n");
-                    inst.append("  → 不生成 5xx Scenario 用於此類無效輸入\n");
+                    inst.append(PromptLibrary.render("interactive/enriched_prompt", "part27", "STATUS_NEG_4XX", STATUS_NEG_4XX));
                 }
                 break;
 
             case "server":
                 if (opt.epType == EpType.NEGATIVE_5XX) {
-                    inst.append("  → 生成 5xx 負向 Scenario，斷言：").append(STATUS_NEG_5XX).append("\n");
-                    inst.append("  指令：").append(label).append("\n");
+                    inst.append(PromptLibrary.render("interactive/enriched_prompt", "part28", "STATUS_NEG_5XX", STATUS_NEG_5XX, "label", label));
                 } else {
-                    inst.append("  → 不生成 5xx Scenario（使用者確認不預期伺服器錯誤）\n");
+                    inst.append(PromptLibrary.get("interactive/enriched_prompt", "part29"));
                 }
                 break;
 
             default:
                 // 未知 topic：把 label 直接送出
-                inst.append("  指令：").append(label).append("\n");
-                inst.append("  → 依 EP 類型 ").append(opt.epType.name())
-                        .append(" 生成對應 Scenario\n");
+                inst.append(PromptLibrary.render("interactive/enriched_prompt", "part30", "label", label, "value2", opt.epType.name()));
         }
         return inst.toString();
     }
@@ -2277,7 +1757,7 @@ public class InteractiveValidator {
      *   - 兩個維度任一成立 → 判定為用戶端錯誤（應為 NEGATIVE_4XX）
      *
      * 移除的東西（之前的版本）：
-     *   - "invalid country"、"invalid breed" 等業務詞彙 → 不泛化，已刪除
+     *   - "invalid code"、"invalid resource" 等業務詞彙 → 不泛化，已刪除
      *   - "invalid resource"、"invalid code" 等半泛化詞彙 → 太模糊，已刪除
      *
      * 保留的東西：
@@ -2323,24 +1803,33 @@ public class InteractiveValidator {
         return valueHas4xx || labelDescribes4xx;
     }
 
-    /** 自由輸入（非選項）的文字指令翻譯 */
-    private String buildFreeTextInstruction(String topic, String text) {
-        // 嘗試從自由文字中識別 EP 類型相關關鍵字
+    private static boolean freeTextMentions4xx(String text) {
         String lower = text.toLowerCase();
-        boolean mentions4xx = lower.contains("404") || lower.contains("400")
+        return lower.contains("404") || lower.contains("400")
                 || lower.contains("4xx") || lower.contains("not found")
                 || lower.contains("invalid") || lower.contains("client error");
+    }
+
+    /** 自由輸入是不是在說 5xx（同時提到 4xx 就當成在講 4xx）。 */
+    private static boolean freeTextMeans5xx(String text) {
+        String lower = text.toLowerCase();
         boolean mentions5xx = lower.contains("500") || lower.contains("5xx")
                 || lower.contains("server error") || lower.contains("crash");
+        return mentions5xx && !freeTextMentions4xx(text);
+    }
+
+    /** 自由輸入（非選項）的文字指令翻譯 */
+    private String buildFreeTextInstruction(String topic, String text) {
+        boolean mentions4xx = freeTextMentions4xx(text);
 
         StringBuilder inst = new StringBuilder();
-        inst.append("使用者指定：「").append(text).append("」\n");
-        if (mentions5xx && !mentions4xx) {
-            inst.append("  → 識別為 5xx 負向情境，斷言使用：").append(STATUS_NEG_5XX);
+        inst.append(PromptLibrary.render("interactive/enriched_prompt", "part31", "text", text));
+        if (freeTextMeans5xx(text)) {
+            inst.append(PromptLibrary.render("interactive/enriched_prompt", "part32", "STATUS_NEG_5XX", STATUS_NEG_5XX));
         } else if (mentions4xx) {
-            inst.append("  → 識別為 4xx 負向情境，斷言使用：").append(STATUS_NEG_4XX);
+            inst.append(PromptLibrary.render("interactive/enriched_prompt", "part33", "STATUS_NEG_4XX", STATUS_NEG_4XX));
         } else {
-            inst.append("  → 請依此說明決定 EP 類型和斷言方向");
+            inst.append(PromptLibrary.get("interactive/enriched_prompt", "part34"));
         }
         return inst.toString();
     }
@@ -2360,13 +1849,17 @@ public class InteractiveValidator {
     // ────────────────────────────────────────────────────────────────────────
 
     private String extractSwaggerContent(List<FileData> fileDataList) {
+        // 有多個候選時選端點最多的，和主流程看同一份規格
+        String best = null;
+        int bestCount = 0;
         for (FileData file : fileDataList) {
-            String c = file.getContent().trim();
-            if (c.startsWith("{") && (c.contains("\"openapi\"") || c.contains("\"swagger\"") || c.contains("\"paths\"")))
-                return c;
-            if (c.startsWith("openapi:") || c.startsWith("swagger:") || c.contains("\npaths:"))
-                return c;
+            int count = SwaggerSpec.parse(file.getContent()).endpoints().size();
+            if (count > bestCount) {
+                best = file.getContent();
+                bestCount = count;
+            }
         }
+        if (best != null) return best;
         for (FileData file : fileDataList) {
             String fn = file.getFileName().toLowerCase();
             if (fn.contains("swagger") || fn.contains("openapi") || fn.endsWith(".yaml") || fn.endsWith(".yml"))

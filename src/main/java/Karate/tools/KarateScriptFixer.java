@@ -80,6 +80,12 @@ public class KarateScriptFixer {
      *   · * def varName = ...
      *   · Given def varName = ...
      */
+    /** Scenario 宣告行：group(1) 是名稱 */
+    private static final Pattern SCENARIO_NAME =
+            Pattern.compile("^[ \\t]*Scenario(?:\\s+Outline)?:\\s*(.+)$");
+    /** 切成一個 Scenario 一塊（不能靠 #NNN 切：Stage 1 的時候編號還沒補上） */
+    private static final String SCENARIO_BOUNDARY = "(?m)(?=^[ \\t]*Scenario(?:\\s+Outline)?:)";
+
     private static boolean isDefStatement(String trimmed) {
         return trimmed.startsWith("def ")
                 || trimmed.matches("\\*\\s+def\\s+.*")
@@ -147,11 +153,42 @@ public class KarateScriptFixer {
     // 步驟 1：全局清理
     // ════════════════════════════════════════════════════════════════════════
 
+    /**
+     * 移除 LLM 亂加的 """ 說明區塊，但保留步驟的 docstring（例如 POST 的 request body）。
+     * 判斷方式：""" 的前一個非空行是步驟（And request / * def x =）就是 docstring。
+     */
+    private String removeStrayDocStrings(String content) {
+        if (!content.contains("\"\"\"")) return content;
+        String[] lines = content.split("\\R", -1);
+        StringBuilder sb = new StringBuilder();
+        String prev = "";
+        for (int i = 0; i < lines.length; i++) {
+            String t = lines[i].trim();
+            if (t.startsWith("\"\"\"")) {
+                int close = i;
+                if (!(t.length() > 3 && t.endsWith("\"\"\""))) {
+                    close = i + 1;
+                    while (close < lines.length && !lines[close].trim().startsWith("\"\"\"")) close++;
+                }
+                boolean isStepDocString = prev.matches("(Given|When|Then|And|But|\\*)\\s+.*");
+                if (isStepDocString) {
+                    for (int k = i; k <= close && k < lines.length; k++) sb.append(lines[k]).append("\n");
+                }
+                i = close;
+                continue;
+            }
+            if (!t.isEmpty()) prev = t;
+            sb.append(lines[i]);
+            if (i < lines.length - 1) sb.append("\n");
+        }
+        return sb.toString();
+    }
+
     private String step1_GlobalCleanup(String content) {
         content = content.replaceAll("(?m)^\\s*---+\\s*.*?---+\\s*$", "");
         logFix("移除分隔線亂碼");
 
-        content = content.replaceAll("\"\"\"[\\s\\S]*?\"\"\"", "");
+        content = removeStrayDocStrings(content);
         logFix("移除三引號區塊");
 
         // ✅ BugA 修正：只移除真正的 Java 區塊註解標記（/* */），
@@ -247,20 +284,8 @@ public class KarateScriptFixer {
     }
 
     /**
-     * v4.4 修正：Scenario Outline 的 path 步驟包含 Examples 欄位名但沒有角括號時，
-     * 同樣需要轉換成字串拼接，否則 Karate 在 JS 求值時會 ReferenceError。
-     *
-     * 覆蓋兩種 LLM 常見輸出格式：
-     *
-     * 格式 A（含角括號）：
-     *   Given path '/api/v3/CountryInfo', <countryCode>
-     *   → Given path '/api/v3/CountryInfo/' + countryCode
-     *
-     * 格式 B（裸變數，無角括號）：
-     *   Given path '/api/v3/CountryInfo', countryCode
-     *   → Given path '/api/v3/CountryInfo/' + countryCode
-     *
-     * 只在 Scenario Outline 內、Examples 有對應欄位名時才觸發。
+     * v4.4 修正：Scenario Outline 的 path 步驟用逗號分段時，合併成單一字串（見 rewritePathSegments）。
+     * 只在 Scenario Outline 內、有 &lt;param&gt; 或 Examples 欄位名時才觸發。
      */
     private String fixOutlinePathAngleBracket(String content) {
         if (!content.contains("Scenario Outline")) return content;
@@ -306,7 +331,7 @@ public class KarateScriptFixer {
                 if (hasAngle || hasBareVar) {
                     String fixed = rewritePathSegments(line, exampleCols);
                     if (!fixed.equals(line)) {
-                        logFix("修正 path 佔位符 → 字串拼接: "
+                        logFix("修正 path 佔位符 → 單一字串: "
                                 + t.substring(0, Math.min(70, t.length())));
                         line = fixed;
                         anyFixed = true;
@@ -331,112 +356,46 @@ public class KarateScriptFixer {
     }
 
     /**
-     * 把單行的 path 多段語法轉換成字串拼接。向下相容舊呼叫（無 exampleCols）。
-     */
-    private String rewritePathSegments(String line) {
-        return rewritePathSegments(line, Collections.emptySet());
-    }
-
-    /**
-     * 把單行的 path 多段語法轉換成字串拼接。
+     * 把 path 的多段寫法合併成單一字串，<param> 嵌在字串裡（和 ScenarioLLMFixer、KarataSyntaxDetector 的規則一致）。
      *
-     * 輸入（角括號格式）：  Given path '/api/v3/CountryInfo', <countryCode>
-     * 輸入（裸變數格式）：  Given path '/api/v3/CountryInfo', countryCode
-     * 輸出：               Given path '/api/v3/CountryInfo/' + countryCode
+     * 輸入：Given path '/api/v3/Resources', <code>
+     * 輸入：Given path '/api/v3/Resources', code     （裸的 Examples 欄位名）
+     * 輸入：* path '/api/v3/resource', '<number>', <code>
+     * 輸出：Given path '/api/v3/Resources/<code>'
      *
-     * 輸入：  * path '/api/v3/PublicHolidays', <year>, <countryCode>
-     * 輸出：  * path '/api/v3/PublicHolidays/' + year + '/' + countryCode
+     * 有看不懂的片段（字串串接、函式呼叫）就原樣不動。
      */
     private String rewritePathSegments(String line, Set<String> exampleCols) {
-        // 找到 path 關鍵字之後的全部內容
-        java.util.regex.Matcher pathM = java.util.regex.Pattern
+        Matcher pathM = Pattern
                 .compile("^(\\s*(?:Given|When|Then|And|But|\\*)\\s+path\\s+)(.+)$")
                 .matcher(line);
         if (!pathM.find()) return line;
 
-        String prefix   = pathM.group(1);                          // 例："    Given path "
-        String rest     = pathM.group(2).replaceAll("\\s*#.*$", "").trim(); // 去行尾註解
-
-        // 用逗號切分段落
+        String prefix = pathM.group(1);
+        String rest   = pathM.group(2).replaceAll("\\s*#.*$", "").trim();
         String[] segs = rest.split(",");
-        if (segs.length < 2) return line; // 只有一段，不處理
+        if (segs.length < 2) return line;
 
-        // 判斷是否含有 <param>
-        boolean hasAngle = false;
-        for (String s : segs) if (s.trim().contains("<")) { hasAngle = true; break; }
-        if (!hasAngle) return line;
-
-        StringBuilder result = new StringBuilder();
-        for (int i = 0; i < segs.length; i++) {
-            String seg = segs[i].trim();
-
-            // <param> → 裸變數名
-            java.util.regex.Matcher anglM = java.util.regex.Pattern
-                    .compile("^<([^>]+)>$").matcher(seg);
-            // 'quoted' or "quoted"
-            java.util.regex.Matcher quotM = java.util.regex.Pattern
-                    .compile("^['\"]([^'\"]*)['\"]$").matcher(seg);
-
-            if (anglM.matches()) {
-                // 角括號格式 <param>
-                String varName = anglM.group(1).trim();
-                if (result.length() == 0) {
-                    result.append(varName);
-                } else {
-                    appendSlashBefore(result);
-                    result.append(varName);
-                }
-            } else if (!exampleCols.isEmpty() && exampleCols.contains(seg)
-                    && seg.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
-                // 裸變數格式：token 是 Examples 欄位名（無角括號）
-                if (result.length() == 0) {
-                    result.append(seg);
-                } else {
-                    appendSlashBefore(result);
-                    result.append(seg);
-                }
-            } else if (quotM.matches()) {
-                String val = quotM.group(1);
-                if (val.isEmpty()) continue;  // 空段跳過
-                if (result.length() == 0) {
-                    // 確保 quoted 首段以 / 結尾
-                    if (!val.endsWith("/")) val = val + "/";
-                    result.append("'").append(val).append("'");
-                } else {
-                    // 後續 quoted 段：加 + '/segment' 或直接連接
-                    appendSlashBefore(result);
-                    result.append("'").append(val).append("'");
-                }
+        StringBuilder path = new StringBuilder();
+        for (String raw : segs) {
+            String seg = raw.trim();
+            String piece;
+            if (seg.matches("^<[^>]+>$")) {
+                piece = seg;
+            } else if (seg.matches("^['\"][^'\"]*['\"]$")) {
+                piece = seg.substring(1, seg.length() - 1);
+            } else if (exampleCols.contains(seg)) {
+                piece = "<" + seg + ">";
+            } else if (seg.matches("[\\w.\\-~]+")) {
+                piece = seg;
             } else {
-                // 其他（裸數字、已有拼接等），直接拼
-                if (result.length() > 0) appendSlashBefore(result);
-                result.append(seg);
+                return line;
             }
+            piece = piece.replaceAll("^/+|/+$", "");
+            if (piece.isEmpty()) continue;
+            path.append('/').append(piece);
         }
-
-        // 如果沒有任何 <param>，不修改
-        if (rest.equals(result.toString())) return line;
-
-        // 用 + 連接各段
-        String joined = result.toString().replace("\0SEP\0", " + ");
-        return prefix + joined;
-    }
-
-    /**
-     * 在 StringBuilder 末尾已有的字串中確保路徑分隔符 /，然後追加 " + "。
-     * 邏輯：若末尾已是 '/' 或 /'，直接加 " + "；否則在末尾插入 /'
-     */
-    private void appendSlashBefore(StringBuilder sb) {
-        String s = sb.toString();
-        // 末尾是引號字串且不以 / 結尾
-        if (s.endsWith("'") && !s.endsWith("/'")) {
-            sb.setLength(sb.length() - 1);  // 去掉結尾的 '
-            sb.append("/'");               // 補上 /'
-        } else if (s.endsWith("\"") && !s.endsWith("/\"")) {
-            sb.setLength(sb.length() - 1);
-            sb.append("/\"");
-        }
-        sb.append(" + ");
+        return prefix + "'" + path + "'";
     }
 
     /**
@@ -506,87 +465,55 @@ public class KarateScriptFixer {
     }
 
     /**
-     * v4.3 新增：把非全集的 match 斷言修正為正向或負向全集。
+     * v4.3 新增：把非全集的 match 斷言修正為單一類別的全集（StatusSets）。
      * v4.4 更新：同時處理 Then status N 單一 code 寫法。
      *
-     * 全集定義：
-     *   正向：match [200, 201, 202, 204] contains responseStatus
-     *   負向：match [400, 401, 402, 403, 404, 405, 422, 429, 500, 503] contains responseStatus
-     *
      * 修正規則：
-     *   Then status 200/201/202/204          → 正向全集
-     *   Then status 400/401/403/404/422/...  → 負向全集
-     *   match 只含 2xx                        → 正向全集
-     *   match 含 4xx/5xx 或混合               → 負向全集
-     *   已是完整全集                           → 不動
+     *   Then status 2xx        → 正向全集
+     *   Then status 4xx / 5xx  → 對應的負向全集
+     *   match 只含一個類別      → 該類別的全集
+     *   match 混合多個類別      → 依 Scenario 名稱決定（ScenarioCleaner.canonicalMatch）
+     *   已是完整全集            → 不動
      */
     private String fixPartialStatusMatch(String content) {
-        final String POSITIVE_FULL = "Then match [200, 201, 202, 204] contains responseStatus";
-        final String NEGATIVE_FULL = "Then match [400, 401, 402, 403, 404, 405, 422, 429, 500, 503] contains responseStatus";
+        final Pattern statusPat = Pattern.compile("^([ \\t]*)(Then|And)[ \\t]+status[ \\t]+(\\d+)[ \\t]*$");
+        final Pattern matchPat = Pattern.compile(
+                "^([ \\t]*)(Then|And|\\*)[ \\t]+match[ \\t]+\\[([^\\]]+)\\][ \\t]+contains[ \\t]+responseStatus.*$");
 
-        // Step 1: 把 Then status N 轉換為全集
-        java.util.regex.Pattern statusPat = java.util.regex.Pattern.compile(
-                "(?m)([ \\t]*)(Then|And)[ \\t]+status[ \\t]+(\\d+)");
-        java.util.regex.Matcher sm = statusPat.matcher(content);
-        StringBuffer sb1 = new StringBuffer();
-        while (sm.find()) {
-            String indent = sm.group(1);
-            int code = Integer.parseInt(sm.group(3));
-            String replacement;
-            if (code >= 200 && code < 300) {
-                replacement = indent + POSITIVE_FULL;
-                logFix("修正 Then status " + code + " → 正向全集");
-            } else if (code >= 400) {
-                replacement = indent + NEGATIVE_FULL;
-                logFix("修正 Then status " + code + " → 負向全集");
-            } else {
-                replacement = sm.group(0); // 其他 code（1xx/3xx）不動
+        StringBuilder sb = new StringBuilder();
+        String lowerName = "";
+        String[] lines = content.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            Matcher nm = SCENARIO_NAME.matcher(line);
+            if (nm.matches()) lowerName = nm.group(1).trim().toLowerCase();
+
+            Matcher sm = statusPat.matcher(line);
+            Matcher mm = matchPat.matcher(line);
+            if (sm.matches()) {
+                int code = Integer.parseInt(sm.group(3));
+                String target = StatusSets.matchForStatus(code);
+                if (target != null) {
+                    logFix("修正 Then status " + code + " → 全集");
+                    line = sm.group(1) + "Then " + target;
+                }
+            } else if (mm.matches()) {
+                String target = ScenarioCleaner.canonicalMatch(mm.group(3), lowerName);
+                if (target != null && !line.trim().endsWith(target)) {
+                    logFix("修正不完整/混合斷言 [" + mm.group(3) + "] → 全集");
+                    line = mm.group(1) + "Then " + target;
+                }
             }
-            sm.appendReplacement(sb1, java.util.regex.Matcher.quoteReplacement(replacement));
+            sb.append(line);
+            if (i < lines.length - 1) sb.append('\n');
         }
-        sm.appendTail(sb1);
-        content = sb1.toString();
 
-        // Step 2: 把非全集的 match [...] contains responseStatus 轉換為全集
-        java.util.regex.Pattern matchPat = java.util.regex.Pattern.compile(
-                "(?m)([ \\t]*)(Then|And|\\*)[ \\t]+match[ \\t]+(\\[[^\\]]+\\])[ \\t]+contains[ \\t]+responseStatus");
-        java.util.regex.Matcher m = matchPat.matcher(content);
-        StringBuffer sb2 = new StringBuffer();
-        while (m.find()) {
-            String indent = m.group(1);
-            String codeList = m.group(3);
-
-            // 已是正向全集或負向全集 → 不動（由 Step 3 根據名稱語義決定是否翻轉）
-            if (codeList.equals("[200, 201, 202, 204]") ||
-                    codeList.equals("[400, 401, 402, 403, 404, 405, 422, 429, 500, 503]")) {
-                m.appendReplacement(sb2, java.util.regex.Matcher.quoteReplacement(m.group(0)));
-                continue;
-            }
-
-            boolean has2xx    = codeList.matches(".*\\b(200|201|202|204)\\b.*");
-            boolean has4xx5xx = codeList.matches(".*\\b(400|401|402|403|404|422|429|500|503)\\b.*");
-
-            String replacement;
-            if (has2xx && !has4xx5xx) {
-                replacement = indent + POSITIVE_FULL;
-                logFix("修正不完整正向斷言 " + codeList + " → 正向全集");
-            } else {
-                replacement = indent + NEGATIVE_FULL;
-                logFix("修正不完整/混合斷言 " + codeList + " → 負向全集");
-            }
-            m.appendReplacement(sb2, java.util.regex.Matcher.quoteReplacement(replacement));
+        // 名稱語義校驗 — 根據 Scenario 名稱翻轉斷言方向（保留名稱不動）
+        StringBuilder out = new StringBuilder();
+        for (String block : sb.toString().split(SCENARIO_BOUNDARY)) {
+            out.append(fixBlockAssertionByName(block, "Then " + StatusSets.POSITIVE_MATCH, "Then " + StatusSets.NEG_4XX_MATCH));
         }
-        m.appendTail(sb2);
-        content = sb2.toString();
-
-        // Step 3: 名稱語義校驗 — 根據 Scenario 名稱翻轉斷言方向（保留名稱不動）
-        // 把整個 feature 按 #NNN 區塊切割，對每個 Scenario 區塊獨立判斷
-        String[] blocks = content.split("(?=(?m)^[ \\t]*#\\d+)");
-        StringBuilder sb3 = new StringBuilder();
-        for (String block : blocks) {
-            sb3.append(fixBlockAssertionByName(block, POSITIVE_FULL, NEGATIVE_FULL));
-        }
-        return sb3.toString();
+        return out.toString();
     }
 
     /**
@@ -598,7 +525,7 @@ public class KarateScriptFixer {
      * 修正策略：
      *   - 根據同一 Scenario 名稱推斷正向/負向（與 fixPartialStatusMatch Step 3 同邏輯）
      *   - 正向 → Then match [200, 201, 202, 204] contains responseStatus
-     *   - 負向 → Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus
+     *   - 負向 → Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
      *   - 無法判斷 → 預設負向全集（保守策略，避免 parser 崩潰）
      */
     /**
@@ -610,7 +537,7 @@ public class KarateScriptFixer {
      *     When method get
      *     Then match [...] contains responseStatus
      *     Examples:
-     *       | countryCode |
+     *       | code |
      *   ← 沒有資料行，直接接下一個 Scenario 或注解
      *
      * 這種空 Examples 的 Scenario Outline 會造成 Karate parser 報錯或產生 0 個測試。
@@ -724,11 +651,11 @@ public class KarateScriptFixer {
     }
 
     private String fixEmptyThenMatch(String content) {
-        final String POSITIVE_FULL = "Then match [200, 201, 202, 204] contains responseStatus";
-        final String NEGATIVE_FULL = "Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        final String POSITIVE_FULL = "Then " + StatusSets.POSITIVE_MATCH;
+        final String NEGATIVE_FULL = "Then " + StatusSets.NEG_4XX_MATCH;
 
-        // 切割成 #NNN 區塊逐一處理
-        String[] blocks = content.split("(?=(?m)^[ \\t]*#\\d+)");
+        // 切成一個 Scenario 一塊逐一處理
+        String[] blocks = content.split(SCENARIO_BOUNDARY);
         StringBuilder result = new StringBuilder();
         boolean changed = false;
 
@@ -866,7 +793,9 @@ public class KarateScriptFixer {
         boolean       inExamples = false;
         boolean       changed   = false;
 
-        for (String line : content.split("\\R", -1)) {
+        String[] lines = content.split("\\R", -1);
+        for (int idx = 0; idx < lines.length; idx++) {
+            String line = lines[idx];
             String t = line.trim();
 
             if (t.startsWith("Examples:")) {
@@ -877,8 +806,8 @@ public class KarateScriptFixer {
 
             // ✅ Bug5：非 | 非空行的處理
             if (inExamples && !t.isEmpty() && !t.startsWith("|")) {
-                // ✅ 修正：純 # 注解行（如 # invalid year values）不離開 Examples 狀態，直接跳過
-                if (t.startsWith("#")) {
+                // 表格「中間」的 # 注解才刪；表格已經結束時，這行是下一個 Scenario 的（例如 #002），要留著
+                if (t.startsWith("#") && nextContentIsTableRow(lines, idx)) {
                     changed = true;
                     continue; // 刪除這行，保持 inExamples = true
                 }
@@ -920,6 +849,15 @@ public class KarateScriptFixer {
 
         if (changed) logFix("清理 Examples 表格行尾及 cell 內 inline 註解");
         return sb.toString();
+    }
+
+    private static boolean nextContentIsTableRow(String[] lines, int from) {
+        for (int i = from + 1; i < lines.length; i++) {
+            String t = lines[i].trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            return t.startsWith("|");
+        }
+        return false;
     }
 
     /**
@@ -1036,9 +974,7 @@ public class KarateScriptFixer {
      *
      *   修正策略：
      *   ① 用 hasSeenFirstScenario 旗標區分兩個區域：
-     *      · Background 區域（第一個 Scenario 之前）：
-     *        不使用 pendingComments，交給 extractBackground 處理
-     *      · Scenario 之間：
+     *      · 第一個 Scenario 之前和 Scenario 之間：
      *        # 行 → 加入 pendingComments
      *        空行 → 不清除 pendingComments（讓標籤行能跨越空行）
      *        其他非 # 非空行 → 清除 pendingComments（避免跨段污染）
@@ -1065,6 +1001,7 @@ public class KarateScriptFixer {
             // Scenario 宣告行 → 切割點
             if (isScenarioDeclaration(t) && !inExamples) {
                 if (inScenario && current.length() > 0) {
+                    pendingComments.addAll(takeTrailingComments(current));
                     blocks.add(current.toString());
                 }
                 current = new StringBuilder();
@@ -1084,25 +1021,37 @@ public class KarateScriptFixer {
             if (inScenario) {
                 current.append(line).append("\n");
             } else {
-                // ✅ BugB：Background 區域不使用 pendingComments
-                if (hasSeenFirstScenario) {
-                    // Scenario 之間的區域
-                    if (t.startsWith("#")) {
-                        // 純 # 標籤行 → 暫存
-                        pendingComments.add(line);
-                    } else if (!t.isEmpty()) {
-                        // 非空的實質內容行（不是空行）→ 清除暫存，避免跨段污染
-                        // ✅ BugB：空行（t.isEmpty()）不執行 clear，標籤行可跨越空行
-                        pendingComments.clear();
-                    }
-                    // 空行 → 不做任何事，保留 pendingComments
+                // 第一個 Scenario 之前的區域：緊接在 Scenario 前面的註解也屬於那個 Scenario
+                if (t.startsWith("#")) {
+                    // 純 # 標籤行 → 暫存
+                    pendingComments.add(line);
+                } else if (!t.isEmpty()) {
+                    // 非空的實質內容行（不是空行）→ 清除暫存，避免跨段污染
+                    // ✅ BugB：空行（t.isEmpty()）不執行 clear，標籤行可跨越空行
+                    pendingComments.clear();
                 }
-                // Background 區域（hasSeenFirstScenario = false）：完全不動 pendingComments
+                // 空行 → 不做任何事，保留 pendingComments
             }
         }
 
         if (current.length() > 0) blocks.add(current.toString());
         return blocks;
+    }
+
+    /** 拿掉區塊結尾的註解行並回傳：它們夾在兩個 Scenario 中間，屬於下一個 Scenario。 */
+    private List<String> takeTrailingComments(StringBuilder block) {
+        List<String> lines = new ArrayList<>(Arrays.asList(block.toString().split("\\R", -1)));
+        List<String> comments = new ArrayList<>();
+        int end = lines.size();
+        while (end > 0) {
+            String t = lines.get(end - 1).trim();
+            if (t.startsWith("#")) comments.add(0, lines.get(end - 1));
+            else if (!t.isEmpty()) break;
+            end--;
+        }
+        block.setLength(0);
+        for (int i = 0; i < end; i++) block.append(lines.get(i)).append("\n");
+        return comments;
     }
 
     /** 處理單一 Scenario 區塊 */
@@ -1191,18 +1140,24 @@ public class KarateScriptFixer {
 
     private String fixTableLine(String line, Set<String> headers) {
         line = line.replaceAll("[<>]", "");
+        // 依 | 的位置切，空格子要佔位，否則後面的值會整排往前跑到別的欄位
+        String body = line.trim();
+        if (body.startsWith("|")) body = body.substring(1);
+        if (body.endsWith("|")) body = body.substring(0, body.length() - 1);
         List<String> cells = new ArrayList<>();
-        for (String cell : line.split("\\|")) {
+        boolean allEmpty = true;
+        for (String cell : body.split("\\|", -1)) {
             String c = cell.trim();
-            if (!c.isEmpty()) cells.add(c);
+            if (!c.isEmpty()) allEmpty = false;
+            cells.add(c);
         }
-        if (cells.isEmpty()) { logFix("刪除空表格行"); return null; }
+        if (allEmpty) { logFix("刪除空表格行"); return null; }
         if (!headers.isEmpty() && cells.size() > headers.size()) {
             cells = cells.subList(0, headers.size());
             logFix("修剪多餘表格欄位");
         }
         // v4.2 新增：列數不足時從左側補空格子
-        // 最常見情況：空白的第一欄（如空 breed 值）被 LLM 完全省略
+        // 最常見情況：空白的第一欄（如空 resource 值）被 LLM 完全省略
         if (!headers.isEmpty() && cells.size() < headers.size()) {
             int missing = headers.size() - cells.size();
             for (int i = 0; i < missing; i++) {
@@ -1295,6 +1250,7 @@ public class KarateScriptFixer {
             if (in) bg.append(line).append("\n");
         }
 
+        takeTrailingComments(bg);   // 緊接在第一個 Scenario 前面的註解屬於那個 Scenario
         return bg.toString().trim();
     }
 
@@ -1359,9 +1315,9 @@ public class KarateScriptFixer {
             if (t.isEmpty()) { sb.append("\n"); continue; }
 
             String newLine;
-            if (t.startsWith("Feature:") || t.startsWith("Background:")) {
+            if (t.startsWith("Feature:")) {
                 newLine = t;                // 0 格
-            } else if (isScenarioDeclaration(t)) {
+            } else if (t.startsWith("Background:") || isScenarioDeclaration(t)) {
                 newLine = "  " + t;         // 2 格
             } else if (t.startsWith("Examples:")) {
                 newLine = "    " + t;       // 4 格
@@ -1403,7 +1359,7 @@ public class KarateScriptFixer {
         fixLogLocal.get().clear();
         try {
             content = content.replaceAll("(?m)^\\s*---+\\s*.*?---+\\s*$", "");
-            content = content.replaceAll("\"\"\"[\\s\\S]*?\"\"\"", "");
+            content = removeStrayDocStrings(content);
             content = fixCommentFormat(content);
             content = cleanExamplesInlineComments(content);
             content = cleanStepInlineComments(content);
@@ -1412,6 +1368,8 @@ public class KarateScriptFixer {
             content = fixQuotedParamPath(content);
             content = fixOutlinePathAngleBracket(content);
             content = fixInvalidMatchSyntax(content);
+            content = fixEmptyThenMatch(content);
+            content = removeEmptyExamplesScenarios(content);
             content = content.replaceAll("\\n{3,}", "\n\n");
             content = fixMissingScenarioOutlineDeclaration(content);
 
@@ -1436,7 +1394,7 @@ public class KarateScriptFixer {
 
     /**
      * 把 path 語法中引號包住的 <param> 佔位符合併成單字串格式。
-     * 例：path 'breed/', '<breed>/', 'images'  →  path '/breed/<breed>/images'
+     * 例：path 'resource/', '<id>/', 'images'  →  path '/resources/<id>/images'
      */
     // ========================================================================
     // Fix 0: 補上缺失的 Scenario Outline: / Scenario: 宣告
@@ -1468,6 +1426,7 @@ public class KarateScriptFixer {
         boolean inScenario      = false;
         boolean pastExamples    = false; // 已經看過至少一個 Examples: 了
         boolean pastWhen        = false; // 已經看過 When method 了（無 Examples 的固定路徑也能分割）
+        boolean chained         = false; // When 之後有 def：後面的請求要用前面的結果，是串接呼叫，不能拆
         String  scenarioDecl    = "";    // 當前 Scenario 宣告行
         String  scenarioIndent  = "  ";  // 宣告行縮排
         List<String> buf        = new java.util.ArrayList<>();
@@ -1498,6 +1457,7 @@ public class KarateScriptFixer {
                 inScenario   = true;
                 pastExamples = false;
                 pastWhen     = false;
+                chained      = false;
                 scenarioDecl   = trimmed;
                 scenarioIndent = line.substring(0, line.length() - line.stripLeading().length());
                 buf.add(line);
@@ -1505,7 +1465,8 @@ public class KarateScriptFixer {
             }
 
             // 已在 Scenario 內，且已看過 Examples 或已有 When method，又遇到新的 Given → 分割點
-            if (inScenario && (pastExamples || pastWhen)
+            if (pastWhen && isDefStatement(trimmed)) chained = true;
+            if (inScenario && (pastExamples || (pastWhen && !chained))
                     && (trimmed.startsWith("Given ") || trimmed.startsWith("* url"))) {
                 // flush 目前的 buf（當前 Scenario 結束）
                 flushBuf(out, buf);
@@ -1583,6 +1544,7 @@ public class KarateScriptFixer {
         String[] rawLines = content.split("\n");
         StringBuilder out = new StringBuilder();
         boolean inScenario = false;
+        boolean inBackground = false;   // Background 裡的 Given url 不是「缺宣告的 Scenario」
         boolean bufHasGiven = false;
         boolean bufHasExamples = false;
         String pathHint = "";
@@ -1594,14 +1556,16 @@ public class KarateScriptFixer {
                 flushScenarioBuf0(out, buf, inScenario, bufHasGiven, bufHasExamples, pathHint);
                 buf.clear(); bufHasGiven = false; bufHasExamples = false;
                 pathHint = ""; inScenario = false;
+                inBackground = trimmed.startsWith("Background:");
                 out.append(line).append("\n"); continue;
             }
             if (trimmed.startsWith("Scenario Outline:") || trimmed.startsWith("Scenario:")) {
                 flushScenarioBuf0(out, buf, inScenario, bufHasGiven, bufHasExamples, pathHint);
                 buf.clear(); bufHasGiven = false; bufHasExamples = false;
-                pathHint = ""; inScenario = true;
+                pathHint = ""; inScenario = true; inBackground = false;
                 buf.add(line); continue;
             }
+            if (inBackground) { out.append(line).append("\n"); continue; }
             if (trimmed.matches("#\\d+.*") && !inScenario) {
                 flushScenarioBuf0(out, buf, inScenario, bufHasGiven, bufHasExamples, pathHint);
                 buf.clear(); bufHasGiven = false; bufHasExamples = false;
@@ -1734,13 +1698,8 @@ public class KarateScriptFixer {
 
     /** 根據 actual code 回傳對應的全集斷言字串。 */
     private String classifyFull(int code) {
-        if (code >= 200 && code < 300)
-            return "Then match [200, 201, 202, 204] contains responseStatus";
-        if (code >= 400 && code < 500)
-            return "Then match [400, 401, 402, 403, 404, 405, 422, 429] contains responseStatus";
-        if (code >= 500)
-            return "Then match [500, 503] contains responseStatus";
-        return null;
+        String match = StatusSets.matchForStatus(code);
+        return match == null ? null : "Then " + match;
     }
 
     /**

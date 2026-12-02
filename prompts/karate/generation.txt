@@ -1,0 +1,175 @@
+%% ======================================================================
+%% karate/generation.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：A 線 STEP 2 產生骨架時，放在 Structural_prompt 前面的斷言規則和端點清單。
+%% 什麼時候送：每次生成都送（C1～C6）。
+%% 程式：KarateGeneratorGPT.generateInitialContent()
+%% ======================================================================
+%% ▼ part01：斷言規則（固定文字），放在整個 prompt 的最前面。
+<<<part01>>>
+【Karate 測試生成最高優先規則 — 必須在生成每個 Scenario 前先執行】
+
+═══ 三種合法的全集斷言（絕對禁止混合）═══
+
+① 正向（合法輸入，預期 API 成功處理）：
+  Then match [200, 201, 202, 204] contains responseStatus
+
+② 4xx 負向（用戶端錯誤：不存在的資源、格式錯誤、未授權）：
+  Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+
+③ 5xx 負向（伺服器錯誤：服務崩潰、第三方依賴失敗）：
+  Then match [500, 502, 503] contains responseStatus
+
+❌ 嚴格禁止 4xx 和 5xx 出現在同一個 match 清單
+❌ 嚴格禁止 2xx 和 4xx/5xx 出現在同一個 match 清單
+❌ 禁止 Then status 200 / Then status 400（單一 code）
+❌ 禁止 match [200] / match [400, 404]（部分集合）
+❌ 禁止 match [200, 400, 404]（混合正負向）
+❌ 禁止 expectedStatus 欄位 / Then status <expectedStatus>
+❌ 禁止把正向和負向 Examples 放在同一個 Outline
+
+═══ 【關鍵規則】完全無參數的端點禁止生成負向 Scenario ═══
+
+如果 endpoint 完全沒有任何參數（path 沒有 {param} 佔位符，也沒有 query / header / body 參數），例如：
+  GET /system/health    ← 固定路徑，沒有參數
+  GET /system/version    ← 固定路徑，沒有參數
+→ 這些端點只能有「1 個」正向 Scenario，完全禁止生成負向 Scenario，也禁止重複生成多個內容相同的正向 Scenario。
+   原因：沒有可以傳入錯誤值的參數，負向測試沒有意義；也沒有不同的輸入組合可變化，重複生成沒有意義。
+→ 且必須用普通 Scenario（不是 Scenario Outline），不加 Examples 表格。
+→ 此規則優先權高於下方【每個端點的 Scenario 數量與分配】規則：下方的「5 個 2xx + 5 個 4xx」只適用於『有參數』的端點，完全無參數的端點不適用，永遠只生成 1 個正向 Scenario。
+
+❌ 禁止：為完全無參數的端點生成任何 4xx 或 5xx 負向 Scenario
+❌ 禁止：為完全無參數的端點生成 Scenario Outline + dummy Examples 欄位
+❌ 禁止：為完全無參數的端點重複生成多個正向 Scenario（1 個就好，不要為了湊數量重複）
+
+═══ 【強制規則】每個「有參數」端點的 Scenario 數量與分配 ═══
+
+⚠️ 本規則只適用於『有參數』的端點（path / query / header / body 任一種有參數即算）。
+   完全無參數的端點請套用上一條規則：只生成 1 個正向 Scenario，不要套用以下的數量規則。
+
+每個參數都要用等價劃分和邊界值測到；同一個參數的同一個等價類不要重複。
+
+下面的數量規則對所有『有參數』端點一視同仁，不管稍後【端點測試策略】段落把
+它分類成「可等價劃分」還是「無約束/列舉覆蓋」都一樣 —— 那段只是告訴你「怎麼挑值」
+（有約束就用合法邊界值 vs 違反約束的值；沒約束就用代表性值 vs 明顯無效的值），
+不影響這裡規定的數量，兩種情況都一樣至少 5 正 5 負，沒有例外。
+
+每個「有參數」的端點，HTTP Status 分配如下（嚴格執行）：
+  ✅ 至少 5 個 2xx 系列（正向案例）：
+     涵蓋基本成功路徑、選填參數組合、以及不同的業務成功情境
+  ✅ 至少 5 個 4xx 系列（反向/邊界案例）：
+     涵蓋參數型態錯誤、缺失必填項、邊界值越界、邏輯衝突
+
+❌ 禁止只生成正向就停止，每個有參數的端點都必須同時有 2xx 和 4xx 案例，各至少 5 個
+❌ 禁止針對同一參數的同一個等價類重複生成相似案例
+5xx 負向只在有充分理由相信伺服器會崩潰時才生成，大多數端點不需要。
+
+═══ 【關鍵規則】Examples 的值必須是合法的測試輸入，不能是狀態碼 ═══
+
+Examples 表格的值必須是你要傳給 API 的參數值，例如：
+  ✅ | itemId    |   → 1001, 2002, 3003（傳給路徑的資源 ID）
+  ❌ | itemId    |   → 500, 502, 503（這些是 HTTP 狀態碼，不是資源 ID！）
+  ❌ | itemId    |   → 400, 401, 404（這些是 HTTP 狀態碼，不是資源 ID！）
+禁止把 HTTP 狀態碼（200、400、404、500 等）當作路徑參數值放入 Examples，除非它剛好是這個參數的邊界值（例如 maximum 是 500）。
+
+═══ STEP 1：哪些值可以放 4xx 負向 ═══
+
+符合以下任一條件就放 4xx 負向：
+  條件 A：測試值明確違反 Swagger 定義的約束（enum / minimum / maximum / minLength / maxLength / pattern / format / type）
+  條件 B：Swagger 沒有約束，但值明顯無效或指向不存在的資源（不存在的 ID、超長字串）
+
+4xx 負向範例（必須符合 A+B）：
+  path 參數 required + enum [A, B, C] → 傳入 Z、999 → 4xx 負向 ✅
+  path 參數 required + minimum=1, maximum=9999 → 傳入 99999 → 4xx 負向 ✅
+  path 參數 required + type: integer → 傳入 abcd → 4xx 負向 ✅
+
+其他範例：
+  可選 query param（required: false）超出 Swagger 寫的範圍 → 違反約束 → 4xx 負向 ✅
+  Swagger 無約束的字串參數，值是 averylongstringexceedingnormallimitfortest → 條件 B → 4xx 負向 ✅
+
+⚠️ 分類放錯沒有關係：程式會實際送出，依 API 的回應修正分類。不要為了怕放錯就不寫負向。
+
+═══ STEP 2：先寫名稱，再依名稱決定斷言 ═══
+
+  4xx 負向 Scenario 名稱含：invalid、negative、error、fail、below、above、not conforming
+  5xx 負向 Scenario 名稱含：server error、5xx
+  正向 Scenario 名稱含：valid、positive、success
+
+  先看 invalid：invalid 裡面也有 valid 這幾個字，要先判斷。
+  名稱含 invalid → 必須用 ② 4xx 全集，Examples 只放 STEP 1 的值
+  名稱含 valid（且不含 invalid）→ 必須用 ① 正向全集，Examples 放確認有效的值
+  名稱含 server error → 必須用 ③ 5xx 全集（僅在明確有 5xx 情境時才生成）
+
+═══ Examples 值的強制規定（適用所有 API）═══
+
+✅ Examples 值必須放得進表格和 '<x>'：英文字母、數字，以及 - _ . : @ 這些符號（例如 -1、1.5、2024-01-15、a@b.com）
+❌ 不用寫：null、空字串、純空白、引號、注入字串、缺少欄位、物件形狀。這些放不進 '<x>'，程式會在你回答後另外產生
+❌ 禁止：任何 JS 運算式
+❌ 禁止：單引號包裹的值（'abc' 應寫為 abc）
+✅ 超長字串直接拼英文：averylongstringexceedingnormallimitfortest
+
+═══ 範例（可用於任何 API，不限特定服務）═══
+
+✅ 固定路徑端點（無參數）— 只有一個正向 Scenario：
+  Scenario: List all resources with valid request
+    Given path '/resources/list/all'
+    When method get
+    Then match [200, 201, 202, 204] contains responseStatus
+
+✅ 有路徑參數端點 — 正向 Outline：
+  Scenario Outline: Get resource with valid inputs
+    Given path '/api/v1/<resource>'
+    When method get
+    Then match [200, 201, 202, 204] contains responseStatus
+    Examples:
+      | resource |
+      | value1   |
+      | value2   |
+
+✅ 有路徑參數端點 — 4xx 負向 Outline：
+  Scenario Outline: Get resource with invalid inputs
+    Given path '/api/v1/<resource>'
+    When method get
+    Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+    Examples:
+      | resource |
+      | invalid1 |
+      | invalid2 |
+
+===============================================================
+
+═══ 【格式規則】Karate 語法必須完全正確，否則執行時會 ReferenceError ═══
+
+① Scenario Outline path 步驟中的參數佔位符必須用 <param> 內嵌在字串中：
+  ✅ 正確：Given path '/api/v1/items/<itemId>'
+  ✅ 正確：Given path '/api/v1/orders/<orderId>/items/<itemId>'
+  ❌ 錯誤：Given path '/api/v1/items', itemId   ← 逗號分隔方式不用
+  ❌ 錯誤：Given path '/api/v1/items' + itemId  ← 禁止字串串接
+  ❌ 錯誤：Given path '/api/v1/items', '<itemId>'  ← 引號包裹佔位符
+
+② param / header 的值若是字串常量，必須加單引號：
+  ✅ 正確：And param status = 'available'
+  ❌ 錯誤：And param status = available           ← 裸字詞會 ReferenceError
+
+③ Examples 表格欄位名稱不加引號，欄位值不加引號：
+  ✅ 正確：| itemId | 1001 |
+  ❌ 錯誤：| 'itemId' | '1001' |
+
+===============================================================
+
+
+%% ▼ part02：端點清單標題；STEP 1 用正規表示式從 Swagger 找到端點才送。
+<<<part02>>>
+═══ 【強制覆蓋清單】以下每個端點都必須出現在生成的 Karate 腳本中 ═══
+
+你必須為下列每個端點生成 Scenario，不得遺漏任何一個：
+
+%% ▼ part03：每個端點一行。{{value1}} = 從 Swagger 的 paths 解析出的「方法 路徑 (operationId)」。
+<<<part03>>>
+  - {{value1}}
+
+%% ▼ part04：端點清單結尾。
+<<<part04>>>
+
+生成完畢後請自我檢查：每個「有參數」的端點是否都有對應的 2xx 和 4xx Scenario？完全無參數的端點是否都只有 1 個正向 Scenario（沒有多個重複、沒有 4xx）？
+
+

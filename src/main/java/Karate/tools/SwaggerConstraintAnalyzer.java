@@ -1,5 +1,6 @@
 package Karate.tools;
 
+import Prompts.PromptLibrary;
 import java.util.*;
 import java.util.regex.*;
 
@@ -9,13 +10,11 @@ import java.util.regex.*;
  * ✅ v1.1 新增（合併自 EpStrategyDecider）：
  *   - Strategy enum：EP_APPLICABLE / ENUMERATION_ONLY / NO_PARAMS
  *   - EndpointStrategy 資料類別
- *   - decideStrategies(swaggerContent)：複用既有 parseParamsJson/Yaml，
+ *   - decideStrategies(swaggerContent)：規格由 SwaggerSpec 解析，
  *     依 ParamConstraint 的 enum/min/max/minLength/maxLength/pattern/required+type
  *     判斷每個端點的測試生成策略
  *   - buildStrategyPrompt(strategies)：產生結構化 Prompt 段落，
  *     注入 KarateGeneratorGPT 的生成 Prompt，告知 LLM 各端點應使用哪種策略
- *   - extractAllEndpointKeys()：補足 parseParamsJson/Yaml 只收錄有 parameters
- *     端點的缺口，確保固定路徑端點也能被判斷為 NO_PARAMS
  *
  * ✅ v1.0 原有（完全保留）：
  * 從 Swagger spec 解析每個 endpoint 的參數約束（parameter constraints），
@@ -53,20 +52,90 @@ public class SwaggerConstraintAnalyzer {
         public final Integer minLength;
         public final Integer maxLength;
         public final String pattern;
+        public final String format;       // date / date-time / uuid / email / int32 / int64 ...
+        public final boolean exclusiveMinimum;
+        public final boolean exclusiveMaximum;
+        /** Swagger 寫的 example / examples / default（可能是空的） */
+        public final List<String> examples;
+        public final String description;
+        /** type 是 array：上面的約束都是 items 的，送出時要包成陣列 */
+        public final boolean array;
+        /** body 的巢狀欄位：在它所屬的物件裡是必填（required 要整條路徑都必填才是 true） */
+        public boolean requiredInParent;
+        /** enum 裡和欄位自己的約束矛盾、被忽略的值 */
+        public final List<String> droppedEnumValues;
+        /** Swagger 寫了 nullable: true */
+        public boolean nullable;
+        /** Swagger 沒有寫，是 Agent 提出、真實 API 確認過的參數 */
+        public boolean agentDeclared;
+
+        /** 同樣的參數，但必填與否換成實際確認到的結果。 */
+        public ParamConstraint withRequired(boolean newRequired) {
+            ParamConstraint c = new ParamConstraint(name, in, newRequired, type, enumValues, minimum, maximum, minLength, maxLength,
+                    pattern, format, exclusiveMinimum, exclusiveMaximum, examples, description, array);
+            c.requiredInParent = requiredInParent;
+            c.nullable = nullable;
+            c.agentDeclared = agentDeclared;
+            return c;
+        }
 
         public ParamConstraint(String name, String in, boolean required, String type,
                                List<String> enumValues, Double minimum, Double maximum,
                                Integer minLength, Integer maxLength, String pattern) {
+            this(name, in, required, type, enumValues, minimum, maximum, minLength, maxLength, pattern,
+                    null, false, false, null, null);
+        }
+
+        public ParamConstraint(String name, String in, boolean required, String type,
+                               List<String> enumValues, Double minimum, Double maximum,
+                               Integer minLength, Integer maxLength, String pattern,
+                               String format, boolean exclusiveMinimum, boolean exclusiveMaximum,
+                               List<String> examples, String description) {
+            this(name, in, required, type, enumValues, minimum, maximum, minLength, maxLength, pattern,
+                    format, exclusiveMinimum, exclusiveMaximum, examples, description, false);
+        }
+
+        public ParamConstraint(String name, String in, boolean required, String type,
+                               List<String> enumValues, Double minimum, Double maximum,
+                               Integer minLength, Integer maxLength, String pattern,
+                               String format, boolean exclusiveMinimum, boolean exclusiveMaximum,
+                               List<String> examples, String description, boolean array) {
             this.name       = name;
             this.in         = in;
             this.required   = required;
             this.type       = type;
-            this.enumValues = enumValues != null ? enumValues : new ArrayList<>();
+            this.droppedEnumValues = new ArrayList<>();
+            this.enumValues = consistentEnum(enumValues, name, in, type, minimum, maximum, minLength, maxLength,
+                    pattern, format, exclusiveMinimum, exclusiveMaximum);
             this.minimum    = minimum;
             this.maximum    = maximum;
             this.minLength  = minLength;
             this.maxLength  = maxLength;
             this.pattern    = pattern;
+            this.format     = format;
+            this.exclusiveMinimum = exclusiveMinimum;
+            this.exclusiveMaximum = exclusiveMaximum;
+            this.examples   = examples != null ? examples : new ArrayList<>();
+            this.description = description == null ? "" : description;
+            this.array      = array;
+        }
+
+        /**
+         * enum 列的值如果違反同一個欄位的 type、範圍或 format（例如 integer 的 enum 裡有 "invalid"），
+         * 或是空白，代表這份 Swagger 被污染了，這些值不能當合法值用。
+         */
+        private List<String> consistentEnum(List<String> values, String name, String in, String type, Double minimum, Double maximum,
+                                             Integer minLength, Integer maxLength, String pattern, String format,
+                                             boolean exclusiveMinimum, boolean exclusiveMaximum) {
+            if (values == null || values.isEmpty()) return new ArrayList<>();
+            ParamConstraint withoutEnum = new ParamConstraint(name, in, false, type, null, minimum, maximum, minLength, maxLength,
+                    pattern, format, exclusiveMinimum, exclusiveMaximum, null, null);
+            List<String> kept = new ArrayList<>();
+            for (String v : values) {
+                if (v != null && !v.isBlank() && withoutEnum.validate(v) == null) kept.add(v);
+                else if (v != null) droppedEnumValues.add(v.isBlank() ? "(空白)" : v);
+            }
+            return kept;
         }
 
         /**
@@ -76,28 +145,35 @@ public class SwaggerConstraintAnalyzer {
          * @return null = 合法，String = 違反約束的說明
          */
         public String validate(String value) {
-            boolean isEmpty = value == null || value.trim().isEmpty();
+            if (SpecialValues.NULL.equals(value) && nullable) return null;
+            boolean isEmpty = value == null || value.trim().isEmpty() || SpecialValues.isToken(value);
 
             if (isEmpty) {
-                return required ? "必填參數為空值" : null;
+                if (required) return "必填參數為空值";
+                // 空字串是有送出的值，要符合長度下限；null 和不帶欄位才是選填可以省略的
+                if (value != null && !SpecialValues.isToken(value) && minLength != null && value.length() < minLength)
+                    return "長度 " + value.length() + " 小於最小長度 " + minLength;
+                return null;
             }
 
             String v = value.trim();
 
-            // enum 約束
-            if (!enumValues.isEmpty()) {
-                boolean found = enumValues.stream().anyMatch(e -> e.equalsIgnoreCase(v));
-                if (!found) return "值 '" + v + "' 不在允許的列舉中：" + enumValues;
-            }
+            // enum 約束（API 的列舉值區分大小寫）
+            if (!enumValues.isEmpty() && !enumValues.contains(v))
+                return "值 '" + v + "' 不在允許的列舉中：" + enumValues;
 
-            // 數值約束
+            // 型別與數值約束
+            if ("integer".equals(type) && !v.matches("[-+]?\\d+"))
+                return "值 '" + v + "' 不是合法的 integer";
+            if ("boolean".equals(type) && !v.equals("true") && !v.equals("false"))
+                return "值 '" + v + "' 不是合法的 boolean";
             if ("integer".equals(type) || "number".equals(type)) {
                 try {
                     double num = Double.parseDouble(v);
-                    if (minimum != null && num < minimum)
-                        return "值 " + v + " 小於最小值 " + minimum.intValue();
-                    if (maximum != null && num > maximum)
-                        return "值 " + v + " 大於最大值 " + maximum.intValue();
+                    if (minimum != null && (exclusiveMinimum ? num <= minimum : num < minimum))
+                        return "值 " + v + (exclusiveMinimum ? " 必須大於 " : " 小於最小值 ") + plain(minimum);
+                    if (maximum != null && (exclusiveMaximum ? num >= maximum : num > maximum))
+                        return "值 " + v + (exclusiveMaximum ? " 必須小於 " : " 大於最大值 ") + plain(maximum);
                 } catch (NumberFormatException e) {
                     return "值 '" + v + "' 不是合法的 " + type;
                 }
@@ -109,15 +185,36 @@ public class SwaggerConstraintAnalyzer {
             if (maxLength != null && v.length() > maxLength)
                 return "長度 " + v.length() + " 大於最大長度 " + maxLength;
 
-            // pattern 約束
+            // pattern 約束：OpenAPI 的 pattern 是「沒有錨點就比對子字串」，不是整串比對
             if (pattern != null && !pattern.isEmpty()) {
                 try {
-                    if (!v.matches(pattern))
+                    if (!Pattern.compile(pattern).matcher(v).find())
                         return "值 '" + v + "' 不符合格式 " + pattern;
-                } catch (Exception ignored) {}
+                } catch (PatternSyntaxException ignored) {}
             }
 
-            return null; // 合法
+            return validateFormat(v);
+        }
+
+        private String validateFormat(String v) {
+            if (format == null) return null;
+            try {
+                switch (format) {
+                    case "date":      java.time.LocalDate.parse(v); return null;
+                    case "date-time": java.time.OffsetDateTime.parse(v); return null;
+                    case "uuid":      java.util.UUID.fromString(v); return v.length() == 36 ? null : "不是合法的 uuid";
+                    case "int32":     Integer.parseInt(v); return null;
+                    case "int64":     Long.parseLong(v); return null;
+                    case "email":     return v.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+") ? null : "值 '" + v + "' 不是合法的 email";
+                    default:          return null;
+                }
+            } catch (RuntimeException e) {
+                return "值 '" + v + "' 不符合 format " + format;
+            }
+        }
+
+        private static String plain(double d) {
+            return d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d);
         }
     }
 
@@ -162,10 +259,9 @@ public class SwaggerConstraintAnalyzer {
         if (swaggerContent == null || swaggerContent.trim().isEmpty()) return new AnalysisResult(issues);
 
         // 1. 解析 Swagger parameters
-        boolean isJson = swaggerContent.trim().startsWith("{");
-        Map<String, List<ParamConstraint>> endpointParams = isJson
-                ? parseParamsJson(swaggerContent)
-                : parseParamsYaml(swaggerContent);
+        Map<String, List<ParamConstraint>> endpointParams = new LinkedHashMap<>();
+        for (SwaggerSpec.Endpoint ep : SwaggerSpec.parse(swaggerContent).endpoints())
+            if (!ep.params.isEmpty()) endpointParams.put(ep.key, ep.params);
 
         if (endpointParams.isEmpty()) return new AnalysisResult(issues);
         System.out.println(String.format("     解析到 %d 個 endpoint 的參數約束", endpointParams.size()));
@@ -176,215 +272,6 @@ public class SwaggerConstraintAnalyzer {
         return new AnalysisResult(issues);
     }
 
-    // ════════════════════════════════════════════════════════════════════════
-    // Swagger 解析：提取每個 endpoint 的 parameters
-    // ════════════════════════════════════════════════════════════════════════
-
-    /** JSON 格式解析 */
-    private Map<String, List<ParamConstraint>> parseParamsJson(String swagger) {
-        Map<String, List<ParamConstraint>> result = new LinkedHashMap<>();
-
-        int pathsIdx = swagger.indexOf("\"paths\"");
-        if (pathsIdx < 0) return result;
-
-        // 找每個 path
-        Pattern pathPat = Pattern.compile("\"(/[a-zA-Z0-9/_{}\\-\\.~%+]*)\"\\s*:");
-        Matcher pathM = pathPat.matcher(swagger.substring(pathsIdx));
-
-        while (pathM.find()) {
-            String path = pathM.group(1);
-            int blockStart = pathsIdx + pathM.end();
-            String pathBlock = extractBraceBlock(swagger, blockStart, 6000);
-
-            // 找每個 HTTP method
-            for (String method : new String[]{"get","post","put","delete","patch"}) {
-                Pattern mPat = Pattern.compile("\"" + method + "\"\\s*:\\s*\\{",
-                        Pattern.CASE_INSENSITIVE);
-                Matcher mM = mPat.matcher(pathBlock);
-                if (!mM.find()) continue;
-
-                String opBlock = extractBraceBlock(pathBlock, mM.end() - 1, 3000);
-                List<ParamConstraint> params = extractParamsFromJson(opBlock);
-                if (!params.isEmpty()) {
-                    result.put(method.toUpperCase() + " " + path, params);
-                }
-            }
-        }
-        return result;
-    }
-
-    private List<ParamConstraint> extractParamsFromJson(String operationJson) {
-        List<ParamConstraint> params = new ArrayList<>();
-
-        // 找 "parameters": [...]
-        int paramIdx = operationJson.indexOf("\"parameters\"");
-        if (paramIdx < 0) return params;
-
-        int arrStart = operationJson.indexOf('[', paramIdx);
-        if (arrStart < 0) return params;
-
-        String arrBlock = extractBracketBlock(operationJson, arrStart, 3000);
-
-        // 每個 { } 是一個 parameter 物件
-        int depth = 0, start = -1;
-        for (int i = 0; i < arrBlock.length(); i++) {
-            char c = arrBlock.charAt(i);
-            if (c == '{') { if (depth == 0) start = i; depth++; }
-            else if (c == '}') {
-                depth--;
-                if (depth == 0 && start >= 0) {
-                    String paramObj = arrBlock.substring(start, i + 1);
-                    ParamConstraint pc = parseOneParamJson(paramObj);
-                    if (pc != null) params.add(pc);
-                    start = -1;
-                }
-            }
-        }
-        return params;
-    }
-
-    private ParamConstraint parseOneParamJson(String obj) {
-        String name     = jsonStr(obj, "name");
-        String in       = jsonStr(obj, "in");
-        boolean req     = obj.contains("\"required\"\\s*:\\s*true") ||
-                Pattern.compile("\"required\"\\s*:\\s*true").matcher(obj).find();
-        String type     = jsonStr(obj, "type");
-        if (type == null) type = jsonStr(obj, "format"); // fallback
-
-        List<String> enumVals = jsonStrArray(obj, "enum");
-        Double min = jsonDouble(obj, "minimum");
-        Double max = jsonDouble(obj, "maximum");
-        Integer minLen = jsonInt(obj, "minLength");
-        Integer maxLen = jsonInt(obj, "maxLength");
-        String pat = jsonStr(obj, "pattern");
-
-        if (name == null || in == null) return null;
-        return new ParamConstraint(name, in, req, type, enumVals, min, max, minLen, maxLen, pat);
-    }
-
-    /** YAML 格式解析（行掃描） */
-    private Map<String, List<ParamConstraint>> parseParamsYaml(String swagger) {
-        Map<String, List<ParamConstraint>> result = new LinkedHashMap<>();
-        String[] lines = swagger.split("\\R");
-
-        boolean inPaths = false;
-        String currentPath = null;
-        String currentMethod = null;
-        boolean inParameters = false;
-        boolean inParamItem = false;
-        boolean inSchema = false;
-
-        // 當前解析的 param 欄位
-        String pName = null, pIn = null, pType = null, pPattern = null;
-        boolean pRequired = false;
-        List<String> pEnum = new ArrayList<>();
-        Double pMin = null, pMax = null;
-        Integer pMinLen = null, pMaxLen = null;
-        List<ParamConstraint> currentParams = new ArrayList<>();
-
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
-
-            int indent = countIndent(line);
-
-            if (trimmed.equals("paths:")) { inPaths = true; continue; }
-            if (inPaths && indent == 0) { inPaths = false; }
-            if (!inPaths) continue;
-
-            // path（indent 2）
-            if (indent == 2 && trimmed.endsWith(":") && trimmed.startsWith("/")) {
-                saveParamIfNeeded(pName, pIn, pRequired, pType, pEnum, pMin, pMax,
-                        pMinLen, pMaxLen, pPattern, currentParams);
-                if (currentPath != null && currentMethod != null && !currentParams.isEmpty()) {
-                    result.put(currentMethod + " " + currentPath, new ArrayList<>(currentParams));
-                }
-                currentPath = trimmed.substring(0, trimmed.length() - 1).trim();
-                currentMethod = null;
-                inParameters = false;
-                currentParams = new ArrayList<>();
-                pName = pIn = pType = pPattern = null; pRequired = false;
-                pEnum = new ArrayList<>(); pMin = pMax = null; pMinLen = pMaxLen = null;
-                continue;
-            }
-
-            // HTTP method（indent 4）
-            if (indent == 4 && trimmed.endsWith(":")) {
-                String m = trimmed.substring(0, trimmed.length() - 1).toLowerCase();
-                if (m.matches("get|post|put|delete|patch")) {
-                    saveParamIfNeeded(pName, pIn, pRequired, pType, pEnum, pMin, pMax,
-                            pMinLen, pMaxLen, pPattern, currentParams);
-                    if (currentPath != null && currentMethod != null && !currentParams.isEmpty()) {
-                        result.put(currentMethod + " " + currentPath, new ArrayList<>(currentParams));
-                    }
-                    currentMethod = m.toUpperCase();
-                    inParameters = false;
-                    currentParams = new ArrayList<>();
-                    pName = pIn = pType = pPattern = null; pRequired = false;
-                    pEnum = new ArrayList<>(); pMin = pMax = null; pMinLen = pMaxLen = null;
-                }
-                continue;
-            }
-
-            if (indent == 6 && trimmed.equals("parameters:")) { inParameters = true; continue; }
-            if (indent <= 4) inParameters = false;
-            if (!inParameters) continue;
-
-            // 新的 parameter item（- name: ...  或  - in: ...）
-            if (trimmed.startsWith("- ")) {
-                saveParamIfNeeded(pName, pIn, pRequired, pType, pEnum, pMin, pMax,
-                        pMinLen, pMaxLen, pPattern, currentParams);
-                pName = pIn = pType = pPattern = null; pRequired = false;
-                pEnum = new ArrayList<>(); pMin = pMax = null; pMinLen = pMaxLen = null;
-                inParamItem = true;
-                inSchema = false;
-                // 同一行可能有 name
-                String rest = trimmed.substring(2).trim();
-                if (rest.startsWith("name:")) pName = rest.substring(5).trim().replaceAll("^['\"]|['\"]$", "");
-                else if (rest.startsWith("in:")) pIn = rest.substring(3).trim().replaceAll("^['\"]|['\"]$", "");
-                continue;
-            }
-
-            if (!inParamItem) continue;
-
-            // schema: → 進入 schema 區塊
-            if (trimmed.equals("schema:")) { inSchema = true; continue; }
-
-            // parameter 欄位
-            if (trimmed.startsWith("name:"))     pName = val(trimmed);
-            else if (trimmed.startsWith("in:"))  pIn   = val(trimmed);
-            else if (trimmed.startsWith("required:")) pRequired = "true".equals(val(trimmed));
-            else if (trimmed.startsWith("type:") && pType == null) pType = val(trimmed);
-            else if (trimmed.startsWith("pattern:")) pPattern = val(trimmed);
-            else if (trimmed.startsWith("minimum:")) { try { pMin = Double.parseDouble(val(trimmed)); } catch (Exception e) {} }
-            else if (trimmed.startsWith("maximum:")) { try { pMax = Double.parseDouble(val(trimmed)); } catch (Exception e) {} }
-            else if (trimmed.startsWith("minLength:")) { try { pMinLen = Integer.parseInt(val(trimmed)); } catch (Exception e) {} }
-            else if (trimmed.startsWith("maxLength:")) { try { pMaxLen = Integer.parseInt(val(trimmed)); } catch (Exception e) {} }
-            else if (trimmed.startsWith("- ") && inSchema && !trimmed.startsWith("- name:") && !trimmed.startsWith("- in:")) {
-                // enum 列舉值
-                String enumVal = trimmed.substring(2).trim().replaceAll("^['\"]|['\"]$", "");
-                if (!enumVal.isEmpty()) pEnum.add(enumVal);
-            }
-        }
-
-        // 最後一組
-        saveParamIfNeeded(pName, pIn, pRequired, pType, pEnum, pMin, pMax,
-                pMinLen, pMaxLen, pPattern, currentParams);
-        if (currentPath != null && currentMethod != null && !currentParams.isEmpty()) {
-            result.put(currentMethod + " " + currentPath, currentParams);
-        }
-
-        return result;
-    }
-
-    private void saveParamIfNeeded(String name, String in, boolean required, String type,
-                                   List<String> enumVals, Double min, Double max,
-                                   Integer minLen, Integer maxLen, String pattern,
-                                   List<ParamConstraint> list) {
-        if (name != null && in != null) {
-            list.add(new ParamConstraint(name, in, required, type, enumVals, min, max, minLen, maxLen, pattern));
-        }
-    }
 
     // ════════════════════════════════════════════════════════════════════════
     // Karate Outline 分析：對每列 Examples 判斷有效/無效
@@ -550,7 +437,7 @@ public class SwaggerConstraintAnalyzer {
     private List<ParamConstraint> findConstraints(String endpointKey,
                                                   Map<String, List<ParamConstraint>> map) {
         if (map.containsKey(endpointKey)) return map.get(endpointKey);
-        // 路徑參數匹配（/api/v3/{year} vs /api/v3/2023）
+        // 路徑參數匹配（/api/v3/{id} vs /api/v3/1）
         String[] kp = endpointKey.split(" ", 2);
         if (kp.length != 2) return null;
         for (Map.Entry<String, List<ParamConstraint>> e : map.entrySet()) {
@@ -609,76 +496,6 @@ public class SwaggerConstraintAnalyzer {
         return true;
     }
 
-    private int countIndent(String line) {
-        int i = 0;
-        while (i < line.length() && line.charAt(i) == ' ') i++;
-        return i;
-    }
-
-    private String val(String trimmedLine) {
-        int idx = trimmedLine.indexOf(':');
-        if (idx < 0) return null;
-        String v = trimmedLine.substring(idx + 1).trim();
-        return v.replaceAll("^['\"]|['\"]$", "");
-    }
-
-    // JSON 解析工具
-    private String jsonStr(String obj, String key) {
-        Matcher m = Pattern.compile("\"" + key + "\"\\s*:\\s*\"([^\"]+)\"").matcher(obj);
-        return m.find() ? m.group(1) : null;
-    }
-
-    private Double jsonDouble(String obj, String key) {
-        Matcher m = Pattern.compile("\"" + key + "\"\\s*:\\s*([\\d.\\-]+)").matcher(obj);
-        if (!m.find()) return null;
-        try { return Double.parseDouble(m.group(1)); } catch (Exception e) { return null; }
-    }
-
-    private Integer jsonInt(String obj, String key) {
-        Double d = jsonDouble(obj, key);
-        return d != null ? d.intValue() : null;
-    }
-
-    private List<String> jsonStrArray(String obj, String key) {
-        List<String> result = new ArrayList<>();
-        int idx = obj.indexOf("\"" + key + "\"");
-        if (idx < 0) return result;
-        int arrStart = obj.indexOf('[', idx);
-        if (arrStart < 0) return result;
-        String arr = extractBracketBlock(obj, arrStart, 500);
-        Matcher m = Pattern.compile("\"([^\"]+)\"").matcher(arr);
-        while (m.find()) result.add(m.group(1));
-        return result;
-    }
-
-    private String extractBraceBlock(String s, int start, int maxLen) {
-        int objStart = s.indexOf('{', start);
-        if (objStart < 0 || objStart - start > 50) return "";
-        int depth = 0, limit = Math.min(objStart + maxLen, s.length());
-        StringBuilder sb = new StringBuilder();
-        for (int i = objStart; i < limit; i++) {
-            char c = s.charAt(i);
-            if (c == '{') depth++;
-            else if (c == '}') { depth--; sb.append(c); if (depth == 0) break; continue; }
-            sb.append(c);
-        }
-        return sb.toString();
-    }
-
-    private String extractBracketBlock(String s, int start, int maxLen) {
-        int arrStart = s.indexOf('[', start);
-        if (arrStart < 0) return "";
-        int depth = 0, limit = Math.min(arrStart + maxLen, s.length());
-        StringBuilder sb = new StringBuilder();
-        for (int i = arrStart; i < limit; i++) {
-            char c = s.charAt(i);
-            if (c == '[') depth++;
-            else if (c == ']') { depth--; sb.append(c); if (depth == 0) break; continue; }
-            sb.append(c);
-        }
-        return sb.toString();
-    }
-
     // ════════════════════════════════════════════════════════════════════════
     // EP 策略決策（v1.1 合併自 EpStrategyDecider）
     // ════════════════════════════════════════════════════════════════════════
@@ -688,7 +505,7 @@ public class SwaggerConstraintAnalyzer {
      *   EP_APPLICABLE    — 端點有明確參數約束，可進行等價劃分。
      *                      LLM 應同時生成正向 Outline（邊界值）+ 4xx 負向 Outline（違反約束的值）。
      *   ENUMERATION_ONLY — 端點有參數，但全部缺乏約束（bare type: string）。
-     *                      LLM 只生成正向列舉 Outline（3-5 代表性值），不生成負向 Scenario。
+     *                      LLM 生成正向 Outline（代表性值）+ 4xx 負向 Outline（明顯無效的值）。
      *   NO_PARAMS        — 固定路徑，無任何路徑或查詢參數。
      *                      LLM 生成一個正向 Scenario（非 Outline）。
      */
@@ -698,7 +515,7 @@ public class SwaggerConstraintAnalyzer {
 
     /** 單個端點的策略決策結果。 */
     public static class EndpointStrategy {
-        public final String endpointKey;          // "GET /breed/{breed}/images"
+        public final String endpointKey;          // "GET /resources/{id}/images"
         public final Strategy strategy;
         public final List<String> constrainedParams;   // 有約束的參數（EP_APPLICABLE 時填入）
         public final List<String> unconstrainedParams; // 無約束的參數（ENUMERATION_ONLY 時填入）
@@ -719,11 +536,8 @@ public class SwaggerConstraintAnalyzer {
     /**
      * 分析 Swagger 中每個端點，決定測試生成策略。
      *
-     * 直接複用 parseParamsJson / parseParamsYaml 取得 Map&lt;endpoint, List&lt;ParamConstraint&gt;&gt;，
+     * 端點與參數來自 SwaggerSpec（路徑模板裡沒宣告的參數也會出現，視為無約束的字串），
      * 再依 ParamConstraint 的約束欄位判斷策略。
-     *
-     * 額外處理「有路徑參數但 Swagger 未宣告 parameters 的端點」：
-     *   路徑含 { → 視為 ENUMERATION_ONLY（參數存在但無約束資訊）。
      *
      * @param swaggerContent Swagger/OpenAPI JSON 或 YAML 全文
      * @return Map&lt;"METHOD /path", EndpointStrategy&gt;（依 Swagger 端點順序）
@@ -732,46 +546,22 @@ public class SwaggerConstraintAnalyzer {
         Map<String, EndpointStrategy> result = new LinkedHashMap<>();
         if (swaggerContent == null || swaggerContent.isBlank()) return result;
 
-        boolean isJson = swaggerContent.trim().startsWith("{");
-
-        // 1. 取得有宣告 parameters 的端點
-        Map<String, List<ParamConstraint>> endpointParams = isJson
-                ? parseParamsJson(swaggerContent)
-                : parseParamsYaml(swaggerContent);
-
-        // 2. 額外取得「所有端點 key」（含 parameters 為空的端點）
-        Set<String> allEndpoints = extractAllEndpointKeys(swaggerContent, isJson);
-
-        // 3. 補入 parameters 為空的端點（以空 list 標示）
-        for (String key : allEndpoints) {
-            endpointParams.putIfAbsent(key, Collections.emptyList());
+        SwaggerSpec spec = SwaggerSpec.parse(swaggerContent);
+        if (!spec.isValid()) {
+            System.err.println("   [SwaggerSpec] 規格解析失敗: " + spec.parseError());
+            return result;
         }
 
-        // 4. 對每個端點決定策略
-        for (Map.Entry<String, List<ParamConstraint>> entry : endpointParams.entrySet()) {
-            String endpointKey = entry.getKey();
-            List<ParamConstraint> params = entry.getValue();
+        // 對每個端點決定策略
+        for (SwaggerSpec.Endpoint ep : spec.endpoints()) {
+            String endpointKey = ep.key;
+            List<ParamConstraint> params = ep.params;
 
-            // 路徑含 { 代表有路徑參數
-            String[] parts = endpointKey.split(" ", 2);
-            String path = parts.length > 1 ? parts[1] : "";
-            boolean hasPathParam = path.contains("{") || path.contains("<");
-
-            if (params.isEmpty() && !hasPathParam) {
+            if (params.isEmpty()) {
                 result.put(endpointKey, new EndpointStrategy(
                         endpointKey, Strategy.NO_PARAMS,
                         Collections.emptyList(), Collections.emptyList(),
-                        "固定路徑，Swagger 未宣告任何路徑或查詢參數"));
-                continue;
-            }
-
-            if (params.isEmpty()) {
-                // 有路徑參數（從 path template 推斷）但 Swagger 未宣告約束
-                result.put(endpointKey, new EndpointStrategy(
-                        endpointKey, Strategy.ENUMERATION_ONLY,
-                        Collections.emptyList(),
-                        Collections.singletonList(path.replaceAll(".*\\{([^}]+)}.*", "$1")),
-                        "路徑含參數但 Swagger 未宣告 parameters 區塊，無法進行等價劃分"));
+                        "固定路徑，Swagger 未宣告任何路徑、查詢或 body 參數"));
                 continue;
             }
 
@@ -811,69 +601,50 @@ public class SwaggerConstraintAnalyzer {
         long noneCount = strategies.values().stream().filter(s -> s.strategy == Strategy.NO_PARAMS).count();
 
         StringBuilder sb = new StringBuilder();
-        sb.append("\n【端點測試策略（依 Swagger 約束分析，必須按策略生成 Scenario）】\n\n");
-        sb.append(String.format("端點總計 %d 個：等價劃分 %d 個 / 列舉覆蓋 %d 個 / 無參數 %d 個\n\n",
-                strategies.size(), epCount, enumCount, noneCount));
+        sb.append(PromptLibrary.render("karate/strategy", "part01", "value1", strategies.size(), "epCount", epCount, "enumCount", enumCount, "noneCount", noneCount));
 
         // Strategy A: EP_APPLICABLE
         List<EndpointStrategy> epList = strategies.values().stream()
                 .filter(s -> s.strategy == Strategy.EP_APPLICABLE).collect(java.util.stream.Collectors.toList());
         if (!epList.isEmpty()) {
-            sb.append("━━ 策略 A：等價劃分（有明確約束）━━\n");
-            sb.append("以下端點參數有 enum / min-max / minLength-maxLength / pattern 等約束，\n");
-            sb.append("必須同時生成（數量規則同前面的【每個有參數端點】規則，5 正 5 負）：\n");
-            sb.append("  ✅ 正向 Scenario Outline：Examples 放 5 個合法邊界值（valid class）\n");
-            sb.append("  ✅ 4xx 負向 Scenario Outline：Examples 放 5 個違反約束的值（invalid class）\n");
-            sb.append("     負向斷言：Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
+            sb.append(PromptLibrary.get("karate/strategy", "part02"));
             for (EndpointStrategy s : epList) {
-                sb.append(String.format("  • %s\n", s.endpointKey));
+                sb.append(PromptLibrary.render("karate/strategy", "part03", "s_endpointKey", s.endpointKey));
                 if (!s.constrainedParams.isEmpty())
-                    sb.append(String.format("    有約束參數：%s\n", String.join(", ", s.constrainedParams)));
+                    sb.append(PromptLibrary.render("karate/strategy", "part04", "value1", String.join(", ", s.constrainedParams)));
                 if (!s.unconstrainedParams.isEmpty())
-                    sb.append(String.format("    無約束參數（Examples 放代表性值即可）：%s\n",
-                            String.join(", ", s.unconstrainedParams)));
-                sb.append(String.format("    原因：%s\n", s.rationale));
+                    sb.append(PromptLibrary.render("karate/strategy", "part05", "value1", String.join(", ", s.unconstrainedParams)));
+                sb.append(PromptLibrary.render("karate/strategy", "part06", "s_rationale", s.rationale));
             }
-            sb.append("\n");
+            sb.append(PromptLibrary.get("karate/strategy", "part07"));
         }
 
         // Strategy B: ENUMERATION_ONLY
         List<EndpointStrategy> enumList = strategies.values().stream()
                 .filter(s -> s.strategy == Strategy.ENUMERATION_ONLY).collect(java.util.stream.Collectors.toList());
         if (!enumList.isEmpty()) {
-            sb.append("━━ 策略 B：列舉覆蓋（無明確約束，以覆蓋率優先）━━\n");
-            sb.append("以下端點的參數沒有 enum / min-max 等約束，無法用「違反約束」的方式定義無效值，\n");
-            sb.append("但數量規則跟前面【每個有參數端點】規則一樣，一樣要 5 正 5 負，只是挑值方式不同：\n");
-            sb.append("  ✅ 正向 Scenario Outline：Examples 放 5 個代表性正向值（真實可能存在的值）\n");
-            sb.append("  ✅ 4xx 負向 Scenario Outline：Examples 放 5 個「明顯無效/不存在」的值，例如：\n");
-            sb.append("     不存在的資源名稱、超長亂碼字串、含特殊符號、純數字（若預期是文字）、空白字元等，\n");
-            sb.append("     用多種不同方式製造「明顯有問題的值」來湊滿 5 個，不需要知道真正的 enum 內容\n");
-            sb.append("     負向斷言：Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-            sb.append("  ❌ 禁止生成「參數型態錯誤」這種需要知道宣告型態才能判斷的負向案例\n");
-            sb.append("     （但「明顯不存在的資源」「超長字串」等通用模式可以用）\n");
+            sb.append(PromptLibrary.get("karate/strategy", "part08"));
             for (EndpointStrategy s : enumList) {
-                sb.append(String.format("  • %s\n", s.endpointKey));
+                sb.append(PromptLibrary.render("karate/strategy", "part09", "s_endpointKey", s.endpointKey));
                 if (!s.unconstrainedParams.isEmpty())
-                    sb.append(String.format("    無約束參數：%s → 5 個代表性正向值 + 5 個明顯無效值\n",
-                            String.join(", ", s.unconstrainedParams)));
-                sb.append(String.format("    原因：%s\n", s.rationale));
+                    sb.append(PromptLibrary.render("karate/strategy", "part10", "value1", String.join(", ", s.unconstrainedParams)));
+                sb.append(PromptLibrary.render("karate/strategy", "part11", "s_rationale", s.rationale));
             }
-            sb.append("\n");
+            sb.append(PromptLibrary.get("karate/strategy", "part12"));
         }
 
         // Strategy C: NO_PARAMS
         List<EndpointStrategy> noParamList = strategies.values().stream()
                 .filter(s -> s.strategy == Strategy.NO_PARAMS).collect(java.util.stream.Collectors.toList());
         if (!noParamList.isEmpty()) {
-            sb.append("━━ 策略 C：無參數端點━━\n");
-            sb.append("以下端點沒有任何路徑或查詢參數，只需一個正向 Scenario（非 Outline）：\n");
+            sb.append(PromptLibrary.get("karate/strategy", "part13"));
             for (EndpointStrategy s : noParamList) {
-                sb.append(String.format("  • %s\n", s.endpointKey));
+                sb.append(PromptLibrary.render("karate/strategy", "part14", "s_endpointKey", s.endpointKey));
             }
-            sb.append("\n");
+            sb.append(PromptLibrary.get("karate/strategy", "part15"));
         }
 
-        sb.append("【覆蓋率原則】每個端點至少一個 Scenario，不得遺漏任何端點。\n\n");
+        sb.append(PromptLibrary.get("karate/strategy", "part16"));
         return sb.toString();
     }
 
@@ -885,6 +656,7 @@ public class SwaggerConstraintAnalyzer {
         if (pc.minimum  != null || pc.maximum  != null)        return true;
         if (pc.minLength != null || pc.maxLength != null)      return true;
         if (pc.pattern  != null && !pc.pattern.isEmpty())      return true;
+        if (pc.format   != null && !pc.format.isEmpty())       return true;
         // required + 非純 string type → 可生成 missing required 的負向測試
         return pc.required && !"string".equals(pc.type);
     }
@@ -910,48 +682,4 @@ public class SwaggerConstraintAnalyzer {
         return sb.toString().trim();
     }
 
-    /**
-     * 輕量掃描 Swagger 取得「所有」端點 key（包括 parameters 為空的端點）。
-     * parseParamsJson/Yaml 只收錄有 parameters 的端點，此方法補足缺口。
-     */
-    private Set<String> extractAllEndpointKeys(String swagger, boolean isJson) {
-        Set<String> keys = new LinkedHashSet<>();
-        String[] methods = {"get", "post", "put", "delete", "patch"};
-
-        if (isJson) {
-            int pathsIdx = swagger.indexOf("\"paths\"");
-            if (pathsIdx < 0) return keys;
-            Pattern pathPat = Pattern.compile("\"(/[a-zA-Z0-9/_{}\\-.~%+]*)\"\\s*:");
-            Matcher pathM   = pathPat.matcher(swagger.substring(pathsIdx));
-            while (pathM.find()) {
-                String path = pathM.group(1);
-                int blockStart = pathsIdx + pathM.end();
-                String block   = extractBraceBlock(swagger, blockStart, 4000);
-                for (String m : methods) {
-                    if (Pattern.compile("\"" + m + "\"\\s*:", Pattern.CASE_INSENSITIVE)
-                            .matcher(block).find()) {
-                        keys.add(m.toUpperCase() + " " + path);
-                    }
-                }
-            }
-        } else {
-            // YAML 行掃描
-            String[] lines  = swagger.split("\\R");
-            String curPath  = null;
-            for (String line : lines) {
-                int indent = line.length() - line.stripLeading().length();
-                String t   = line.trim();
-                if (indent == 2 && t.endsWith(":") && t.startsWith("/"))
-                    curPath = t.substring(0, t.length() - 1);
-                if (curPath != null && indent == 4 && t.endsWith(":")) {
-                    String m = t.substring(0, t.length() - 1).toLowerCase();
-                    for (String allowed : methods) {
-                        if (allowed.equals(m))
-                            keys.add(m.toUpperCase() + " " + curPath);
-                    }
-                }
-            }
-        }
-        return keys;
-    }
 }

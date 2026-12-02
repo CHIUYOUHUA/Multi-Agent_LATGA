@@ -18,8 +18,8 @@ import java.util.regex.*;
  */
 public class HttpProbeValidator {
 
-    private static final int CONNECT_TIMEOUT_SEC = 30;
-    private static final int REQUEST_TIMEOUT_SEC = 500;
+    private static final int CONNECT_TIMEOUT_SEC = 5;
+    private static final int REQUEST_TIMEOUT_SEC = 30;
     private static final int MAX_PROBE_COUNT     = 50;
 
     // ════════════════════════════════════════════════════════════════════════
@@ -111,11 +111,6 @@ public class HttpProbeValidator {
     // ════════════════════════════════════════════════════════════════════════
 
     public ProbeReport probe(String karateScript) {
-        if (!isNetworkAvailable()) {
-            System.out.println("  [HttpProbe] 網路不可用，跳過 HTTP 探測");
-            return new ProbeReport(new ArrayList<>(), false);
-        }
-
         String baseUrl = extractBaseUrl(karateScript);
         if (baseUrl.isEmpty()) {
             System.out.println("  [HttpProbe] 無法找到 base URL，跳過探測");
@@ -143,12 +138,15 @@ public class HttpProbeValidator {
                 .build();
 
         List<ProbeResult> results = new ArrayList<>(preResults); // 先放已知無效的
+        boolean anyResponse = false;
         for (ScenarioProbeTarget target : deduped) {
             ProbeResult result = probeOne(client, target);
             results.add(result);
+            if (!result.isConnectionError()) anyResponse = true;
         }
 
-        return new ProbeReport(results, true);
+        // 連得上的判斷依據是這個 API 本身，不是外部網站（內網或本機的 API 不需要外網）
+        return new ProbeReport(results, anyResponse || deduped.isEmpty());
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -248,7 +246,7 @@ public class HttpProbeValidator {
 
     private String extractBaseUrl(String karateScript) {
         Matcher m = Pattern.compile(
-                        "\\*\\s+url\\s+'([^']+)'|\\*\\s+url\\s+\"([^\"]+)\"")
+                        "(?:\\*|Given)\\s+url\\s+'([^']+)'|(?:\\*|Given)\\s+url\\s+\"([^\"]+)\"")
                 .matcher(karateScript);
         if (m.find()) {
             String url = m.group(1) != null ? m.group(1) : m.group(2);
@@ -373,7 +371,8 @@ public class HttpProbeValidator {
                 t.scenarioName = scenarioName;
                 t.method       = pendingMethod;
                 t.url          = baseUrl + pathTemplate;
-                t.assertedCodes.addAll(assertedCodes);
+                // 共用同一個清單：斷言寫在 method 後面，這裡複製的話永遠是空的，mismatch 就判斷不出來
+                t.assertedCodes = assertedCodes;
                 result.validTargets.add(t);
                 normalAdded = true;
             }
@@ -478,22 +477,5 @@ public class HttpProbeValidator {
             if (seen.add(t.method + " " + t.url)) result.add(t);
         }
         return result;
-    }
-
-    private boolean isNetworkAvailable() {
-        try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(3))
-                    .build();
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create("https://www.google.com"))
-                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                    .timeout(Duration.ofSeconds(3))
-                    .build();
-            HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
-            return resp.statusCode() < 600;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

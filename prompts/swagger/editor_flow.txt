@@ -1,0 +1,34 @@
+%% ======================================================================
+%% swagger/editor_flow.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊的 EditorGPT 兩次呼叫的組合。
+%% 什麼時候送：只有直接呼叫 API（mode=editorgpt）時；前端的 EditorGPT Mode 改用 swagger/repair_*.txt。實驗 C0～C6 不會用到。
+%% 程式：EditorGPT.processSingleSwaggerFileWithCustomPrompt()（part01、02）、processSingleSwaggerFile()（part03、04）
+%% ======================================================================
+%% ▼ part01：有自訂指令，第一次：{{value1}} 上傳的 Swagger 檔名，{{value2}} 全文。
+<<<part01>>>
+
+=== 檔案: {{value1}} ===
+{{value2}}
+
+%% ▼ part02：有自訂指令，第二次：{{initialAiResponse}} 第一次 LLM 的回答，{{value2}} = swagger/editor.txt part02。
+<<<part02>>>
+
+【上一步的分析結果】
+{{initialAiResponse}}
+
+{{value2}}
+
+%% ▼ part03：沒有自訂指令，第一次：{{value1}} 上傳的 Swagger 檔名，{{value2}} 全文。
+<<<part03>>>
+
+=== 檔案: {{value1}} ===
+{{value2}}
+
+%% ▼ part04：沒有自訂指令，第二次：{{initialAiResponse}} 第一次 LLM 的回答，{{ANALYSIS_PROMPT}} = swagger/editor_analysis.txt。
+<<<part04>>>
+
+【上一步的分析結果】
+{{initialAiResponse}}
+
+{{ANALYSIS_PROMPT}}
+

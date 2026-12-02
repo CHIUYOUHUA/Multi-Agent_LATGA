@@ -1,5 +1,6 @@
 package Fewshot;
 
+import Prompts.PromptLibrary;
 import FileChooser.MultiFileChooser.FileData;
 
 import java.io.IOException;
@@ -19,9 +20,9 @@ public class FewShotManager {
      * Few-shot 範例類型列舉
      */
     public enum ExampleType {
-        SWAGGER("Swagger範例", "petstore_swagger.json"),
-        DEPENDENCY("相依圖範例", "odg.dot"),
-        KARATE("Karate範例", "petstore.feature");
+        SWAGGER("Swagger範例", "example_swagger.json"),
+        DEPENDENCY("相依圖範例", "example_odg.dot"),
+        KARATE("Karate範例", "example.feature");
 
         private final String description;
         private final String defaultFileName;
@@ -55,14 +56,11 @@ public class FewShotManager {
     }
 
     // 固定的 Few-shot 提示模板
-    private static final String DEFAULT_FEWSHOT_PROMPT_TEMPLATE = """
-            以下是一組範例，展示如何從swagger文件和操作相依圖生成karate測試文件：
-            
-            以這個swagger文件範例(.json)為例，透過操作附上的相依圖(.dot)，最終會產生這樣的karate測試文件(.feature)
-            """;
-
     //  自定義 Prompt 分隔符
     private static final String CUSTOM_PROMPT_SEPARATOR = "=".repeat(80);
+
+    /** 範例放在別的位置時，用 -Dlatga.fewshot.dir 指定 */
+    private static final String DEFAULT_BASE_PATH = "fewshot";
 
     private final String basePath;
 
@@ -70,7 +68,7 @@ public class FewShotManager {
      * 建構子 - 使用預設路徑
      */
     public FewShotManager() {
-        this.basePath = "C:/Users/soselab707/Desktop/實驗Data/fewshot";
+        this.basePath = System.getProperty("latga.fewshot.dir", DEFAULT_BASE_PATH);
     }
 
     /**
@@ -78,7 +76,7 @@ public class FewShotManager {
      * @param basePath few-shot 範例檔案的基礎路徑
      */
     public FewShotManager(String basePath) {
-        this.basePath = basePath != null ? basePath : "C:/Users/soselab707/Desktop/實驗Data/fewshot";
+        this.basePath = basePath != null ? basePath : DEFAULT_BASE_PATH;
     }
 
     /**
@@ -129,77 +127,43 @@ public class FewShotManager {
 
         //  2. 如果有自定義 prompt，優先加入並給予高權重
         if (customPrompt != null && !customPrompt.trim().isEmpty()) {
-            combinedPrompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            combinedPrompt.append(" 用戶自定義指令（優先級：高）:\n");
-            combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            combinedPrompt.append(customPrompt.trim());
-            combinedPrompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            combinedPrompt.append(" 重要提醒：請在處理時特別注意並優先遵循上述自定義指令，");
-            combinedPrompt.append("將其整合到分析和生成過程的每個步驟中。\n");
-            combinedPrompt.append("如果自定義指令與預設行為有衝突，請以自定義指令為準。\n");
-            combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
+            combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part01", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR, "value2", customPrompt.trim()));
         }
 
         // 3. 加入用戶檔案
         if (userFiles != null && !userFiles.isEmpty()) {
-            combinedPrompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            combinedPrompt.append(" 以下是需要處理的實際檔案：\n");
-            combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
+            combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part02", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR));
 
             for (int i = 0; i < userFiles.size(); i++) {
                 FileData fileData = userFiles.get(i);
-                combinedPrompt.append(String.format("\n=== 用戶檔案 %d: %s ===\n",
-                        i + 1, fileData.getFileName()));
-                combinedPrompt.append(fileData.getContent());
-                combinedPrompt.append("\n");
+                combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part03", "value1", i + 1, "value2", fileData.getFileName(), "value3", fileData.getContent()));
             }
         }
 
         // 4. 加入 Few-shot 範例（保持原邏輯但加入自定義 prompt 提醒）
         if (loadResult.isSuccess() && !loadResult.getFewShotFiles().isEmpty()) {
-            combinedPrompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            combinedPrompt.append(" 參考範例（用於理解輸出格式和結構）:\n");
-            combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            combinedPrompt.append(DEFAULT_FEWSHOT_PROMPT_TEMPLATE).append("\n");
-            combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
+            combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part04", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR, "DEFAULT_FEWSHOT_PROMPT_TEMPLATE", PromptLibrary.get("fewshot/example_intro")));
 
             // 加入 Few-shot 範例檔案
             for (int i = 0; i < loadResult.getFewShotFiles().size(); i++) {
                 FileData fileData = loadResult.getFewShotFiles().get(i);
-                combinedPrompt.append(String.format("\n=== 範例檔案 %d: %s ===\n",
-                        i + 1, fileData.getFileName()));
-                combinedPrompt.append(fileData.getContent());
-                combinedPrompt.append("\n");
+                combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part05", "value1", i + 1, "value2", fileData.getFileName(), "value3", fileData.getContent()));
             }
 
-            combinedPrompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n");
+            combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part06", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR));
 
             //  根據是否有自定義 prompt 給出不同的最終指導
             if (customPrompt != null && !customPrompt.trim().isEmpty()) {
-                combinedPrompt.append(" 最終任務指導：\n");
-                combinedPrompt.append("現在，請根據上述範例模式的結構和格式，");
-                combinedPrompt.append("同時嚴格遵循前面提到的自定義指令，");
-                combinedPrompt.append("為前面提到的實際檔案生成對應的 Karate 測試案例。\n\n");
-
-                combinedPrompt.append(" 特別注意：\n");
-                combinedPrompt.append("- 自定義指令具有最高優先級\n");
-                combinedPrompt.append("- 範例僅供參考格式，請根據自定義指令調整內容\n");
-                combinedPrompt.append("- 如有衝突，以自定義指令為準\n");
+                combinedPrompt.append(PromptLibrary.get("fewshot/assembly", "part07"));
             } else {
-                combinedPrompt.append(" 最終任務指導：\n");
-                combinedPrompt.append("現在，請根據上述範例模式，");
-                combinedPrompt.append("為前面提到的實際檔案生成對應的 Karate 測試案例。\n");
+                combinedPrompt.append(PromptLibrary.get("fewshot/assembly", "part08"));
             }
 
-            combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
+            combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part09", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR));
         } else {
             // 沒有 Few-shot 範例時的處理
             if (customPrompt != null && !customPrompt.trim().isEmpty()) {
-                combinedPrompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-                combinedPrompt.append(" 最終任務指導：\n");
-                combinedPrompt.append("請根據前面的自定義指令，");
-                combinedPrompt.append("為提供的檔案生成相應的 Karate 測試案例。\n");
-                combinedPrompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
+                combinedPrompt.append(PromptLibrary.render("fewshot/assembly", "part10", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR));
             }
         }
 
@@ -242,29 +206,22 @@ public class FewShotManager {
         StringBuilder prompt = new StringBuilder();
 
         // 加入自定義指令
-        prompt.append(" 用戶自定義指令：\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(customPrompt.trim());
-        prompt.append("\n").append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
+        prompt.append(PromptLibrary.render("fewshot/assembly", "part11", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR, "value2", customPrompt.trim()));
 
         // 加入用戶檔案
         if (userFiles != null && !userFiles.isEmpty()) {
-            prompt.append(" 需要處理的檔案：\n");
-            prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
+            prompt.append(PromptLibrary.render("fewshot/assembly", "part12", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR));
 
             for (int i = 0; i < userFiles.size(); i++) {
                 FileData fileData = userFiles.get(i);
-                prompt.append(String.format("\n=== 檔案 %d: %s ===\n",
-                        i + 1, fileData.getFileName()));
-                prompt.append(fileData.getContent());
-                prompt.append("\n");
+                prompt.append(PromptLibrary.render("fewshot/assembly", "part13", "value1", i + 1, "value2", fileData.getFileName(), "value3", fileData.getContent()));
             }
 
-            prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
+            prompt.append(PromptLibrary.render("fewshot/assembly", "part14", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR));
         }
 
         // 最終指導
-        prompt.append(" 請根據上述自定義指令處理提供的檔案。\n");
+        prompt.append(PromptLibrary.get("fewshot/assembly", "part15"));
 
         return prompt.toString();
     }

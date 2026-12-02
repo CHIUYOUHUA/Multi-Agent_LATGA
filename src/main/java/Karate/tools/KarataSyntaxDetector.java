@@ -85,7 +85,7 @@ public class KarataSyntaxDetector {
         List<String> scenarios = splitScenarios(content);
 
         for (int i = 0; i < scenarios.size(); i++) {
-            String scenario = scenarios.get(i);
+            String scenario = blankDocStrings(scenarios.get(i));
             String name = extractName(scenario);
 
             // ═══ 一、語法格式 ═══
@@ -126,6 +126,19 @@ public class KarataSyntaxDetector {
         return new DetectionResult(problems, scenarios.size());
     }
 
+    /** """ 區塊是資料（例如 request body），不是步驟：內容換成空行，行號不變。 */
+    private String blankDocStrings(String scenario) {
+        StringBuilder out = new StringBuilder();
+        boolean inDoc = false;
+        for (String line : scenario.split("\\R", -1)) {
+            boolean fence = line.trim().startsWith("\"\"\"");
+            if (fence) inDoc = !inDoc;
+            if (!fence && !inDoc) out.append(line);
+            out.append("\n");
+        }
+        return out.toString();
+    }
+
     // ════════════════════════════════════════════════════════════════════════
     // 一、語法格式偵測
     // ════════════════════════════════════════════════════════════════════════
@@ -135,10 +148,10 @@ public class KarataSyntaxDetector {
      */
     private List<Problem> detectSpellingErrors(int idx, String name, String scenario) {
         List<Problem> problems = new ArrayList<>();
+        // 只比對 Gherkin 關鍵字：短符號（{、}、]）和 set、get 這類字離 * 或 def 很近，但不是拼錯
         Set<String> validKeywords = new HashSet<>(Arrays.asList(
-                "Feature", "Background", "Scenario", "Scenario Outline",
-                "Given", "When", "Then", "And", "But", "*",
-                "Examples", "def", "match", "assert"
+                "Feature", "Background", "Scenario",
+                "Given", "When", "Then", "And", "But", "Examples"
         ));
 
         String[] lines = scenario.split("\\R");
@@ -149,7 +162,7 @@ public class KarataSyntaxDetector {
             String firstWord = line.split("\\s+")[0].replaceAll(":$", "");
 
             // 檢查是否為拼錯的關鍵字（編輯距離 <= 2）
-            if (!validKeywords.contains(firstWord) && !line.startsWith("|")) {
+            if (!validKeywords.contains(firstWord) && firstWord.matches("[A-Za-z]{3,}")) {
                 String closest = findClosest(firstWord, validKeywords);
                 if (closest != null) {
                     problems.add(new Problem(idx, name, "拼寫錯誤",
@@ -191,6 +204,9 @@ public class KarataSyntaxDetector {
 
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].trim();
+
+            // 標題、註解、表格裡的撇號是一般文字（user's pet、O'Brien），不是字串
+            if (line.startsWith("#") || line.startsWith("|") || line.startsWith("Scenario")) continue;
 
             // 檢查單引號
             if (countChar(line, '\'') % 2 != 0) {
@@ -262,14 +278,14 @@ public class KarataSyntaxDetector {
     /**
      * 6. 偵測 path 步驟中 Scenario Outline 參數佔位符 &lt;paramName&gt; 未加引號。
      *
+     * 整條路徑是一個字串（path '/resources/&lt;id&gt;/images'）是正確寫法，不是這裡要抓的。
      * 問題：LLM 生成 path 步驟時寫成
-     *   Given path 'breed', &lt;breed&gt;, 'images'
-     * Karate 執行 Outline 時把 &lt;breed&gt; 代換為裸識別碼（如 retriever），
-     * GraalVM JS 引擎把它當 JavaScript 變數 → ReferenceError: "retriever" is not defined。
+     *   Given path 'resource', &lt;id&gt;, 'images'
+     * Karate 執行 Outline 時把 &lt;id&gt; 代換為裸識別碼（如 value1），
+     * GraalVM JS 引擎把它當 JavaScript 變數 → ReferenceError: "value1" is not defined。
      *
      * 正確寫法：
-     *   Given path 'breed', '&lt;breed&gt;', 'images'
-     * 代換後變成 'retriever'（帶引號的字串），JS eval 正確。
+     *   Given path '/resources/&lt;id&gt;/images'
      *
      * 此錯誤在 Dry Run 不一定能抓到（是 runtime 評估錯誤），
      * 必須在 Stage 1 靜態偵測並修正。
@@ -282,15 +298,15 @@ public class KarataSyntaxDetector {
         // 匹配 path 步驟行
         Pattern pathStepPat = Pattern.compile(
                 "^(Given|When|Then|And|But|\\*)\\s+path\\s+(.+)$");
-        // 找 <paramName> 但前後沒有單引號
-        Pattern unquotedParam = Pattern.compile("(?<!')<(\\w+)>(?!')");
+        // 找引號外面的 <paramName>
+        Pattern unquotedParam = Pattern.compile("<(\\w+)>");
 
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].trim();
             Matcher stepM = pathStepPat.matcher(line);
             if (!stepM.find()) continue;
 
-            String pathArgs = stepM.group(2);
+            String pathArgs = stepM.group(2).replaceAll("'[^']*'|\"[^\"]*\"", "");
             Matcher paramM = unquotedParam.matcher(pathArgs);
             while (paramM.find()) {
                 String paramName = paramM.group(1);
@@ -298,7 +314,7 @@ public class KarataSyntaxDetector {
                         "path 步驟的佔位符 <" + paramName + "> 沒有用單引號包覆。" +
                                 "Karate 代入 Examples 值後變成裸識別碼，" +
                                 "GraalVM JS 引擎拋出 ReferenceError: \"" + paramName + "\" is not defined。" +
-                                "請改為 '<" + paramName + ">'（加上引號）。",
+                                "請把整條路徑寫成一個字串，例如 path '/prefix/<" + paramName + ">'。",
                         i + 1));
             }
         }
@@ -446,7 +462,7 @@ public class KarataSyntaxDetector {
                 // 檢查是否有 = <paramName> 但沒有引號
                 // 正確：def username = '<user>'
                 // 錯誤：def username = <user>
-                Pattern wrongPattern = Pattern.compile("=\\s*<" + paramName + ">(?!')");
+                Pattern wrongPattern = Pattern.compile("=\\s*<" + Pattern.quote(paramName) + ">(?!')");
                 if (wrongPattern.matcher(line).find()) {
                     problems.add(new Problem(idx, name, "參數未加引號",
                             "參數 <" + paramName + "> 使用時應該加引號：'<" + paramName + ">'", i + 1));
@@ -484,7 +500,7 @@ public class KarataSyntaxDetector {
                 // 檢查是否直接使用欄位名（沒有 <>）
                 // 錯誤：def username = userId
                 // 正確：def username = '<userId>'
-                Pattern directUsagePattern = Pattern.compile("=\\s*" + columnName + "(?![>\\w])");
+                Pattern directUsagePattern = Pattern.compile("=\\s*" + Pattern.quote(columnName) + "(?![>\\w])");
                 if (directUsagePattern.matcher(line).find()) {
                     problems.add(new Problem(idx, name, "缺少角括號",
                             "參數 '" + columnName + "' 應該使用 '<" + columnName + ">'", i + 1));
@@ -545,7 +561,11 @@ public class KarataSyntaxDetector {
 
             if (line.startsWith("Given") || line.startsWith("* Given")) {
                 hasGiven = true;
-                if (hasWhen || hasThen) {
+                // Then 之後的 Given 是下一次呼叫（串接呼叫），不是順序錯誤
+                if (hasThen) {
+                    hasWhen = false;
+                    hasThen = false;
+                } else if (hasWhen) {
                     problems.add(new Problem(idx, name, "步驟順序錯誤",
                             "Given 應該在 When/Then 之前", i + 1));
                 }
@@ -646,6 +666,11 @@ public class KarataSyntaxDetector {
 
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].trim();
+
+            // 註解不是程式；* if (...) 和 * def f = function(){ return ... } 都是合法的 Karate
+            // Scenario 名稱和 Examples 的值是文字，例如 "Retrieve a public url" 不是 Java
+            if (line.startsWith("#") || line.startsWith("|") || line.matches("^(Scenario|Feature|Background|Examples)\\b.*")
+                    || line.matches("^(\\*|Given|When|Then|And|But)\\s+(if|def|eval)\\b.*")) continue;
 
             for (String pattern : javaSyntaxPatterns) {
                 if (line.matches(".*" + pattern + ".*")) {
@@ -763,8 +788,8 @@ public class KarataSyntaxDetector {
      *
      * 問題：AI 有時把 JavaScript 字串語法（'' 或 'abc'）誤用在 Examples 表格，
      * 例如：
-     *   | breed     |
-     *   | ''        |   ← Karate 代入後 URL 變成 /breed/''/images → URL 語法錯誤
+     *   | resource     |
+     *   | ''        |   ← Karate 代入後 URL 變成 /resource/''/images → URL 語法錯誤
      *   | '123!@#'  |   ← 實際代入的是 '123!@#' 而不是 123!@#
      *
      * 修正方向（回報給 LLM）：
@@ -811,9 +836,8 @@ public class KarataSyntaxDetector {
                     problems.add(new Problem(idx, name,
                             "等價劃分-空值參數",
                             "Examples 表格第 " + lineNum + " 行的值 [" + cell + "] 實質上是空白，" +
-                                    "但寫法帶有引號或空白字元，Karate 會將其原樣代入參數。" +
-                                    "請將此格改為空格子（直接留空，不加任何引號），" +
-                                    "讓 Karate 代入真正的空字串。",
+                                    "代入路徑或參數後會讓請求壞掉。" +
+                                    "請填入具體的值（不加引號）；要測缺少參數的情況請另外寫一個 Scenario。",
                             lineNum));
                     // ── 有內容但帶引號：去掉引號 ──
                 } else if (cell.startsWith("'") && cell.endsWith("'") && cell.length() >= 2) {
@@ -855,12 +879,10 @@ public class KarataSyntaxDetector {
      *      - 空值或 ''
      *      - 含特殊字元（!@#$ 等）
      *      - 含 "invalid" 字樣
-     *      - 純數字（通常代表無效的資源識別碼）
      *
      * 修正方向（回報給 LLM）：
      *   - 將 Scenario Outline 拆成兩個：正向（status 200）和負向（status 4xx）
-     *   - 負向 Outline 使用 <expectedStatus> 欄明確指定各列的預期狀態碼
-     *   - 或為每種無效輸入型態各自寫獨立 Scenario 並指定正確斷言
+     *   - 兩個 Outline 各自使用自己類別的狀態碼全集（見 StatusSets）
      */
     private List<Problem> detectOutlineUniformStatusCode(int idx, String name, String scenario) {
         List<Problem> problems = new ArrayList<>();
@@ -887,6 +909,7 @@ public class KarataSyntaxDetector {
             }
         }
         if (!hasFixedStatusAssertion) return problems;  // 已有動態斷言，不偵測
+        if (assertedStatus >= 300) return problems;     // 斷言本來就是錯誤碼，無效輸入配 4xx 是對的
 
         // 收集 Examples 資料列的值
         boolean inExamples = false;
@@ -922,10 +945,8 @@ public class KarataSyntaxDetector {
                             "這些無效輸入預期應回傳 4xx（空字串/不存在的值→404，特殊字元→400），" +
                             "而非 " + assertedStatus + "。" +
                             "請將此 Scenario Outline 拆成兩個：" +
-                            "（1）正向 Outline：只放有效輸入，斷言 status 200；" +
-                            "（2）負向 Outline：只放無效輸入，使用 Examples 的 expectedStatus 欄" +
-                            "（如 | value | expectedStatus |）分別指定各列的預期狀態碼，" +
-                            "並將斷言改為 Then status <expectedStatus>。"));
+                            "（1）正向 Outline：只放有效輸入，斷言 Then " + StatusSets.POSITIVE_MATCH + "；" +
+                            "（2）負向 Outline：只放無效輸入，斷言 Then " + StatusSets.NEG_4XX_MATCH + "。"));
         }
 
         return problems;
@@ -970,8 +991,6 @@ public class KarataSyntaxDetector {
         if (val.matches(".*[!@#$%^&*+=<>?]+.*")) return true;
         // 含 invalid 字樣
         if (val.toLowerCase().contains("invalid")) return true;
-        // 純數字（通常不是有效的字串型識別碼）
-        if (val.matches("\\d+")) return true;
         // 超長（>50 字元）
         if (val.length() > 50) return true;
         return false;

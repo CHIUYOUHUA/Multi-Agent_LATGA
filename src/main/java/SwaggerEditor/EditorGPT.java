@@ -1,5 +1,6 @@
 package SwaggerEditor;
 
+import Prompts.PromptLibrary;
 import FileChooser.MultiFileChooser.FileData;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -38,43 +39,7 @@ public class EditorGPT {
     private static final String CUSTOM_PROMPT_SEPARATOR = "=".repeat(80);
 
     // 預設的分析 Prompt
-    private static final String DEFAULT_PROMPT = """
-            請執行以下步驟：
-            1. 分析文件格式，是否符合 Swagger/OpenAPI 規範
-            2. 解析文件內容，統計有多少個 API 操作 (operation)
-            3. 回應 API 操作的總數，並列出每個操作的 method 和 path
-            """;
-
     // 修正與補強 Prompt
-    private static final String ANALYSIS_PROMPT = """
-            針對剛才的 Swagger 文件，依序對每個 API 操作進行以下修正與補強，
-            然後輸出修正後的完整 Swagger 文件：
-
-            1. 修正與補充 enum 值：
-               - 若 parameter 或 property 語意上明顯是有限集合（如狀態、類型、角色），
-                 但缺少 enum，請根據 description 或命名推斷並補上合理的 enum 陣列
-               - 若已有 enum 但值有明顯錯誤（拼錯、格式不一致），請修正
-
-            2. 補充 example 值：
-               - 為每個 parameter 和 requestBody schema property 補上 example
-               - example 必須符合該欄位的 type、format、enum 約束，且是真實合理的值
-               - 已有合理 example 的不修改
-
-            3. 補充缺少的 description：
-               - 若 parameter 或 property 缺少 description，根據命名和 type 補上簡短說明
-               - 已有 description 的不修改
-
-            4. 不做以下事情：
-               - 不做等價劃分，不生成邊界值或 valid/invalid 測試資料
-               - 不新增或刪除 endpoint
-               - 不修改 path、method、response schema 結構
-
-            輸出要求：
-            - 輸出完整修正後的 Swagger（JSON 或 YAML，與原始格式相同）
-            - 以 ```json 或 ```yaml 包裹
-            - 只輸出 Swagger 本體，不要任何說明文字
-            """;
-
     /**
      * 原版本處理方法（保持向後兼容）
      */
@@ -212,9 +177,7 @@ public class EditorGPT {
 
             //  組合包含自定義 prompt 的分析提示
             StringBuilder combinedPrompt = buildInitialPromptWithCustom(customPrompt);
-            combinedPrompt.append(String.format("\n=== 檔案: %s ===\n", fileData.getFileName()));
-            combinedPrompt.append(fileData.getContent());
-            combinedPrompt.append("\n");
+            combinedPrompt.append(PromptLibrary.render("swagger/editor_flow", "part01", "value1", fileData.getFileName(), "value2", fileData.getContent()));
 
             // 第一次分析：包含自定義 prompt 的初始分析
             System.out.println(" 進行初始分析（含自定義指令）...");
@@ -227,11 +190,7 @@ public class EditorGPT {
             // 第二次分析：包含自定義 prompt 的完整分析
             System.out.println(" 進行深入分析（含自定義指令）...");
             StringBuilder fullPrompt = new StringBuilder(combinedPrompt);
-            fullPrompt.append("\n使用者：是\n"); // 自動確認進行深入分析
-            fullPrompt.append("AI：").append(initialAiResponse).append("\n");
-
-            //  構建包含自定義 prompt 的深入分析提示
-            fullPrompt.append("\n").append(buildAnalysisPromptWithCustom(customPrompt)).append("\n");
+            fullPrompt.append(PromptLibrary.render("swagger/editor_flow", "part02", "initialAiResponse", initialAiResponse, "value2", buildAnalysisPromptWithCustom(customPrompt)));
 
             Prompt fullAnalysisPrompt = new Prompt(fullPrompt.toString());
             ChatResponse fullResponse = chatModel.call(fullAnalysisPrompt);
@@ -279,17 +238,7 @@ public class EditorGPT {
         StringBuilder prompt = new StringBuilder();
 
         // 1. 自定義 prompt（最高優先級）
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(" 用戶自定義 Swagger 分析要求（優先級：最高）:\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(customPrompt.trim()).append("\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(" 重要提醒：在執行以下 Swagger 分析時，請特別注意並優先滿足上述自定義要求。\n");
-        prompt.append("自定義要求的優先級高於標準分析流程，如有衝突請以自定義要求為準。\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
-
-        // 2. 標準初始分析 prompt
-        prompt.append(DEFAULT_PROMPT);
+        prompt.append(PromptLibrary.render("swagger/editor", "part01", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR, "value2", customPrompt.trim(), "DEFAULT_PROMPT", PromptLibrary.get("swagger/editor_default")));
 
         return prompt;
     }
@@ -301,17 +250,7 @@ public class EditorGPT {
         StringBuilder prompt = new StringBuilder();
 
         // 1. 自定義要求強化
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(" 用戶自定義深入分析要求（優先級：最高）:\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(customPrompt.trim()).append("\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-        prompt.append(" 關鍵指示：在執行以下深入分析時，請嚴格遵循上述自定義要求。\n");
-        prompt.append("確保生成的 Swagger 內容完全符合用戶的特殊需求。\n");
-        prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
-
-        // 2. 標準深入分析 prompt
-        prompt.append(ANALYSIS_PROMPT);
+        prompt.append(PromptLibrary.render("swagger/editor", "part02", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR, "value2", customPrompt.trim(), "ANALYSIS_PROMPT", PromptLibrary.get("swagger/editor_analysis")));
 
         return prompt.toString();
     }
@@ -324,10 +263,8 @@ public class EditorGPT {
             System.out.println(" 分析檔案: " + fileData.getFileName());
 
             // 組合 prompt
-            StringBuilder combinedPrompt = new StringBuilder(DEFAULT_PROMPT);
-            combinedPrompt.append(String.format("\n=== 檔案: %s ===\n", fileData.getFileName()));
-            combinedPrompt.append(fileData.getContent());
-            combinedPrompt.append("\n");
+            StringBuilder combinedPrompt = new StringBuilder(PromptLibrary.get("swagger/editor_default"));
+            combinedPrompt.append(PromptLibrary.render("swagger/editor_flow", "part03", "value1", fileData.getFileName(), "value2", fileData.getContent()));
 
             // 第一次分析：初始分析
             System.out.println(" 進行初始分析...");
@@ -339,9 +276,7 @@ public class EditorGPT {
 
             // 第二次分析：完整分析
             System.out.println(" 進行深入分析...");
-            combinedPrompt.append("\n使用者：是\n"); // 自動確認進行深入分析
-            combinedPrompt.append("AI：").append(initialAiResponse).append("\n");
-            combinedPrompt.append("\n").append(ANALYSIS_PROMPT).append("\n");
+            combinedPrompt.append(PromptLibrary.render("swagger/editor_flow", "part04", "initialAiResponse", initialAiResponse, "ANALYSIS_PROMPT", PromptLibrary.get("swagger/editor_analysis")));
 
             Prompt fullPrompt = new Prompt(combinedPrompt.toString());
             ChatResponse fullResponse = chatModel.call(fullPrompt);

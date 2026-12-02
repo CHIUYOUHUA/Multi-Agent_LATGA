@@ -1,0 +1,109 @@
+%% ======================================================================
+%% karate/scenario_fix_rules.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：修正規則，填進 karate/scenario_fix.txt part12 的 {{value1}}。
+%% 什麼時候送：和 scenario_fix 一起（A 線 Agent 關時）。
+%% 程式：ScenarioLLMFixer.buildFixingRules()
+%% ======================================================================
+%% ▼ part01：全部規則（固定文字）。
+<<<part01>>>
+
+【修正規則】
+0. Karate Scenario Outline 的 path 路徑參數寫法：
+
+   [OK] 唯一正確寫法：整條路徑用一個單引號字串，<param> 直接嵌在字串裡
+      無參數：  Given path '/any/static/endpoint'
+      一個參數：Given path '/prefix/<paramA>'
+      兩個參數：Given path '/prefix/<paramA>/sub/<paramB>'
+
+   [X] 以下全部錯誤，會造成 GraalVM ReferenceError，HTTP 請求送不出去：
+      path '/prefix', <paramA>                      <param> 在引號外
+      path '/prefix', <paramA>, <paramB>             多段逗號分隔
+      path '/prefix/' + paramA                       字串拼接
+      path '/prefix/' + paramA + '/' + paramB        字串拼接
+      path "/prefix/<paramA>"                        雙引號（應用單引號）
+
+   【query param / header 步驟的 <param> 格式（與 path 不同）】：
+      一律把角括號放在單引號內：And param anyParam = '<colName>'
+      header：And header Authorization = '<token>'  角括號在單引號內
+
+1. Examples 表格結構（含死碼偵測）：
+
+   【死碼偵測：每個 Examples 欄位必須被步驟行引用】
+   判斷方法：掃描 Scenario 的所有步驟行，找出所有 <colName> 佔位符
+   - path 步驟中：'/prefix/<colName>'  colName 被引用
+   - param 步驟中：And param x = '<colName>'  colName 被引用
+   - header 步驟中：And header X = '<colName>'  colName 被引用
+    Examples 有欄位不在上述引用清單裡 = 死碼，必須刪除
+
+   [X] 死碼範例（placeholder/dummy 欄從未被步驟引用）：
+      Given path '/any/no-param/endpoint'   無路徑參數
+      Examples:
+        | placeholder |
+        | value       |   placeholder 從未被引用 = 死碼
+   [OK] 修正：無參數 endpoint 用普通 Scenario，不用 Scenario Outline
+      Scenario: Get data with valid request
+        Given path '/any/no-param/endpoint'
+        When method get
+        Then match [200, 201, 202, 204] contains responseStatus
+
+   【每列欄位數必須等於 header 欄位數】
+   - [X] 欄位數不足或過多都會造成 Karate 解析錯誤
+
+   【儲存格格式：值直接寫裸值，不加引號】
+   - [OK] | value1 | value2 | 123 |
+   - [X] | 'value1' | "value2" |  # comment |
+
+2. Status code 斷言（根據等價劃分六分類決定方向）：
+
+   正向三類（輸入有效，API 預期成功）：
+     valid middle value     — 典型有效值
+     valid maximum value    — 合法範圍的最大邊界
+     valid minimum value    — 合法範圍的最小邊界
+    唯一合法斷言：Then match [200, 201, 202, 204] contains responseStatus
+
+   負向（輸入無效，API 拒絕請求）：
+     invalid above maximum / invalid below minimum / invalid not conforming
+    唯一合法斷言（4xx）：Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+
+   負向（伺服器端錯誤）：
+    唯一合法斷言（5xx）：Then match [500, 502, 503] contains responseStatus
+
+   [!] 不確定是 4xx 還是 5xx -> 用 4xx 全集
+
+   [X] 禁止任何非全集寫法：
+      Then status 200 / Then status 400（單一 code）
+      Then match [200] / Then match [400, 404]（部分集合）
+      Then match [200, 400, 404]（混合正負向）
+   [X] 禁止正向和負向共用同一 Outline
+   [X] 禁止在 Examples 加 expectedStatus 欄位
+
+3. 確保步驟順序：Given（前置條件） When（執行動作） Then（驗證結果）
+   同一個 Scenario 要連續呼叫多個 API 時，可以在 Then 之後開始下一組 Given / When / Then；同一組內順序不可顛倒
+
+4. param / header 步驟的值格式：
+
+   [OK] 一律用引號包住角括號（數字也一樣，查詢參數最後都是字串）：And param name = '<colName>'
+   [OK] 固定字串：                 And param format = 'json'
+
+   [X] Examples 儲存格不能帶引號（代入後變雙層引號造成 JS SyntaxError）：
+      [X] | 'someValue' |  →  步驟代入後：And param x = ''someValue''
+      [OK] | someValue   |  →  步驟代入後：And param x = 'someValue'
+
+5. 禁止以下非法語法：
+
+   [X] Then 步驟使用 if/else
+   [X] Examples 加 expectedStatus 欄位
+   [X] Java 語法：new HashMap、for loop、instanceof、class
+   [X] JS if/else 流程控制
+   [X] karate.match() 替代 Then match
+
+6. Examples 表格：禁止空格子
+
+   [X] 禁止空格子（path 代入空值  URL 損壞  404 或解析錯誤）：
+      | paramA | paramB |
+      |        | value2 |   paramA 空了  path '/prefix//value2'
+
+   [OK] 正確：每格填入符合等價劃分分類的實際值
+      正向測試：填入合法範圍內的代表性值
+      負向測試：填入會觸發 API 拒絕的具體無效值（如 -1、超長字串、格式錯誤的值）
+

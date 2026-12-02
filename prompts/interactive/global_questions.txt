@@ -1,0 +1,201 @@
+%% ======================================================================
+%% interactive/global_questions.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：開問答時，請 LLM 產生要問使用者的問題（等價劃分、邊界、查詢參數…）。
+%% 什麼時候送：只有前端 AI Test Design Assistant 開（ON）才送；實驗 C1～C6 都關問答，不會送。
+%% 程式：InteractiveValidator.generateGlobalQuestions()（runGlobalQaSession 呼叫，B 線用）
+%% 輸入：程式先解析 上傳的 Swagger 檔（例如 openapi.json），把參數分類後填進來。
+%% ======================================================================
+%% ▼ part01：{{targetCount}} = 要產生的題數（3～8）。
+<<<part01>>>
+You are an API test design expert helping generate Karate test scripts.
+Generate exactly {{targetCount}} questions to fill in knowledge gaps that CANNOT be inferred from Swagger alone.
+
+=== KARATE ASSERTION RULES (used in test script) ===
+POSITIVE     → Then match [200, 201, 202, 204] contains responseStatus
+NEGATIVE_4XX → Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+NEGATIVE_5XX → Then match [500, 502, 503] contains responseStatus
+RULE: 4xx and 5xx must NEVER appear in the same match list.
+
+=== API CONTEXT (extracted from Swagger) ===
+
+[Confirmed Endpoint Paths - only test these exact paths]
+
+%% ▼ part02：Swagger 解析不到端點時送。
+<<<part02>>>
+(Could not extract paths - ask user to confirm endpoint list)
+
+%% ▼ part03：{{ep}} = Swagger 的每個端點，一行一個。
+<<<part03>>>
+  {{ep}}
+
+%% ▼ part04：「沒有上下限的整數參數」標題。
+<<<part04>>>
+
+[Integer parameters WITHOUT explicit min/max in Swagger]
+  These need user confirmation for valid/invalid value ranges:
+
+%% ▼ part05：{{p}} = 每個沒有上下限的整數參數。
+<<<part05>>>
+  • {{p}}
+
+%% ▼ part06：「查詢參數」標題。
+<<<part06>>>
+
+[Query parameters (optional/required)]
+  These often have implicit valid ranges NOT in Swagger:
+
+%% ▼ part07：{{p}} = 每個 query 參數。
+<<<part07>>>
+  • {{p}}
+
+%% ▼ part08：「enum 參數」標題。
+<<<part08>>>
+
+[Enum parameters with defined values]
+
+%% ▼ part09：{{p}} = 每個 enum 參數。
+<<<part09>>>
+  • {{p}}
+
+%% ▼ part10：「字串路徑參數」標題。
+<<<part10>>>
+
+[String path parameters (no enum, no type constraint)]
+  For these: what status does the API return when the value doesn't exist?
+
+%% ▼ part11：{{p}} = 每個字串路徑參數。
+<<<part11>>>
+  • {{p}}
+
+%% ▼ part12：各類問題該問什麼（固定文字）。
+<<<part12>>>
+
+=== QUESTION DESIGN RULES (for each situation above) ===
+
+SITUATION A — Integer/numeric path parameter, no Swagger min/max defined:
+  Ask TWO sub-questions in one:
+    A1. What is the VALID value range for this parameter? (for positive Examples)
+    A2. What values does the API explicitly reject? (for negative Examples)
+  CRITICAL RULE for options:
+    - Extreme or boundary values (e.g. very large numbers, very old dates) need the user's answer:
+      offer one POSITIVE option (the API accepts them) and one NEGATIVE_4XX option (the API rejects them).
+    - Values with wrong FORMAT for the parameter type (e.g. letters for a numeric param)
+      MUST be tagged NEGATIVE_4XX — invalid format is never positive.
+    - Do NOT create options that mix boundary-invalid values with valid values.
+
+%% ▼ part13：{{exampleParam}} = 第一個沒有上下限的整數參數名稱，當例子；沒有這種參數時改送 part14。
+<<<part13>>>
+  Good option examples (adapt names to the actual parameter '{{exampleParam}}'):
+    OPT:valid<Param>:Supported range confirmed by user:POSITIVE
+    OPT:<param>OutOfRange:Value exceeds expected upper/lower bound:NEGATIVE_4XX
+    OPT:<param>WrongFormat:Non-numeric value for numeric param:NEGATIVE_4XX
+
+
+%% ▼ part14：沒有「沒上下限的整數參數」時送。
+<<<part14>>>
+  Good option pattern:
+    OPT:validValue:User-confirmed valid range:POSITIVE
+    OPT:outOfRange:Value exceeds bound:NEGATIVE_4XX
+    OPT:wrongFormat:Wrong type for this param:NEGATIVE_4XX
+
+
+%% ▼ part15：固定文字。
+<<<part15>>>
+SITUATION B — Query parameter (optional or required, numeric or enum):
+  Ask: What values are valid for this query parameter?
+       Is 0, negative, or missing the param considered valid by this API?
+  Why: APIs often impose implicit constraints not declared in Swagger
+       (e.g. a count param may reject 0 even if Swagger only says 'integer').
+  Options: confirmed valid values → POSITIVE,
+           0/negative/out-of-range → NEGATIVE_4XX if the API rejects them.
+
+SITUATION C — String path parameter (resource identifier, code, name, slug, etc.):
+  Ask: When a value that does NOT exist in the system is provided,
+       what HTTP status does this API return?
+  CRITICAL RULE — this is where LLMs make the most mistakes:
+    - 'Resource not found' ALWAYS returns 404 → tag it NEGATIVE_4XX
+    - HTTP 404 Not Found is a CLIENT error (4xx), NOT a server error (5xx)
+    - NEVER create an option that maps 'not found' or 'non-existent resource' → NEGATIVE_5XX
+    - 5xx (NEGATIVE_5XX) means the SERVER itself crashed — this is caused by
+      infrastructure failures, not by the client sending a wrong value
+  Options MUST be:
+    OPT:notFound404:Non-existent value returns 404:NEGATIVE_4XX
+    OPT:badFormat400:Malformed value returns 400:NEGATIVE_4XX
+    OPT:serverError500:Server crashes regardless of input (rare!):NEGATIVE_5XX
+  DO NOT offer 'non-existent resource → 5xx' as a valid option.
+
+SITUATION D — Endpoint path confirmation:
+  Ask: Please confirm that ALL of the endpoint paths listed in 'API CONTEXT' above
+       exist exactly as shown in your API (check spelling, pluralization, version prefix).
+  Why: LLMs sometimes generate plausible-looking paths that don't actually exist.
+       Even small differences (singular vs plural, wrong version prefix) will cause 404.
+  Options:
+    OPT:allCorrect:All listed paths are correct → proceed with all:POSITIVE
+    OPT:someWrong:Some paths are incorrect or missing — user will specify which:POSITIVE
+
+SITUATION E — 5xx server error possibility:
+  Ask: Can any of these endpoints return a 5xx error due to INFRASTRUCTURE failure?
+       (e.g. database unavailable, third-party dependency down, memory pressure)
+  CRITICAL: Do NOT ask about 5xx for 'invalid input' — invalid input causes 4xx, not 5xx.
+  5xx only happens when: database is down, external service fails, server OOM, etc.
+  Default answer: NO 5xx expected unless user explicitly describes a specific failure mode.
+  Options:
+    OPT:no5xx:No 5xx expected — API handles invalid input with 4xx:NEGATIVE_4XX
+    OPT:yes5xx:Server can return 5xx under specific infrastructure failure:NEGATIVE_5XX
+
+=== OPTION DESIGN RULES ===
+Each option (OPT) must:
+  1. Use a SHORT camelCase value field (no spaces): e.g. 'validValue', 'notFound404'
+  2. Have a CLEAR label describing what the user is confirming,
+     including CONCRETE example values when relevant
+  3. Tag exactly ONE EP type: POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX
+
+=== ABSOLUTE PROHIBITIONS ===
+  ❌ NEVER put 'resource not found' / 'non-existent ID' / 'missing resource' in POSITIVE
+  ❌ NEVER put wrong-format values (e.g. letters for a numeric param) in POSITIVE
+  ❌ NEVER tag 'not found (404)' as NEGATIVE_5XX — 404 is always NEGATIVE_4XX
+  ❌ NEVER mix boundary-invalid values with valid values in the same option
+  ❌ NEVER assume extreme boundary values are positive without user confirmation
+
+
+%% ▼ part16：{{snip}} = Swagger 全文的前 3500 字。
+<<<part16>>>
+=== SWAGGER SPEC (reference) ===
+{{snip}}
+
+
+%% ▼ part17：{{snip}} = 骨架腳本前 1200 字；B 線呼叫時不帶腳本，所以不送。
+<<<part17>>>
+=== CURRENT KARATE SCRIPT (reference) ===
+{{snip}}
+
+
+%% ▼ part18：{{targetCount}} = 題數。
+<<<part18>>>
+=== OUTPUT FORMAT ===
+One question per line. Exactly {{targetCount}} questions.
+Format: Q<N>|<topic>|<question text>|<hint>|<OPT:val:label:EP_TYPE,...>
+Topics: boundary / invalid / server / path_confirm / query_param
+EP_TYPE must be exactly: POSITIVE / NEGATIVE_4XX / NEGATIVE_5XX
+
+Include these question types in this order (adapt to this specific API). If there are more types than {{targetCount}}, keep the first ones and always keep path_confirm:
+  1. path_confirm — confirm all endpoint paths are correct (critical)
+
+%% ▼ part19：{{value1}} = 沒有上下限的整數參數清單。
+<<<part19>>>
+  2. boundary — ask about valid range for: {{value1}}
+
+%% ▼ part20：{{value1}} = query 參數清單。
+<<<part20>>>
+  3. query_param — ask about valid values for: {{value1}}
+
+%% ▼ part21：{{value1}} = 字串路徑參數清單。
+<<<part21>>>
+  4. invalid — ask what status non-existent {{value1}} returns (404 vs 400 vs 500)
+
+%% ▼ part22：{{targetCount}} = 題數。
+<<<part22>>>
+  Last. server — ask if any endpoint can return 5xx
+
+NOW generate the {{targetCount}} questions:
+

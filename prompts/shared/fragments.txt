@@ -1,0 +1,33 @@
+%% ======================================================================
+%% shared/fragments.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：多個 prompt 共用的短字串，由程式取用後接在別段的文字裡。
+%% ======================================================================
+%% ▼ none：目前沒有程式使用。
+<<<none>>>
+(無)
+%% ▼ required：目前沒有程式使用。
+<<<required>>>
+, 必填
+%% ▼ optional：目前沒有程式使用。
+<<<optional>>>
+, 選填
+%% ▼ truncated：內容被截短時接在後面（Swagger 或腳本片段）。
+<<<truncated>>>
+
+...(截略)
+%% ▼ truncated_spec：interactive/endpoint_questions 的 Swagger 被截短時（目前沒有程式呼叫那個檔案）。
+<<<truncated_spec>>>
+
+...(規格截略，以上 Endpoint 列表為準)
+%% ▼ unparsable：karate/legacy_regen 解析不到端點時（目前沒有程式呼叫）。
+<<<unparsable>>>
+(無法解析)
+%% ▼ no_paths：InteractiveValidator 從 Swagger 取不到路徑時。
+<<<no_paths>>>
+(無法從 Swagger 提取路徑，請依規格內容判斷)
+%% ▼ unanswered：interactive/scenario_plans 使用者沒回答時（目前沒有程式呼叫）。
+<<<unanswered>>>
+(未回答)
+%% ▼ whole_operation：swagger/repair_patches 的問題不屬於某個參數時，填進 {{value4}}。
+<<<whole_operation>>>
+(無，整個 operation 層級)

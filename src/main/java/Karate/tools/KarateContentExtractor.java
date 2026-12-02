@@ -857,10 +857,10 @@ public class KarateContentExtractor {
             // ✅ 修正：如果這一行已經出現過 <header> 這個佔位符，代表這個變數
             //    已經被正確標記過了，不要再用裸字比對去找「長得一樣的字」，
             //    否則會把本來就是固定路徑片段、剛好跟欄位名同名的字也包進去。
-            //    例如 Given path '/breed/<breed>/images' 裡，前面的 "breed" 是
-            //    URL 固定片段、後面的 "<breed>" 才是變數，沒有這個檢查的話
-            //    "breed" 會被誤判成還沒加 <> 的變數，二次包裝成
-            //    '/<breed>/<breed>/images'，導致實際送出的 URL 是錯的。
+            //    例如 Given path '/resources/<id>/images' 裡，前面的 "resource" 是
+            //    URL 固定片段、後面的 "<id>" 才是變數，沒有這個檢查的話
+            //    "resource" 會被誤判成還沒加 <> 的變數，二次包裝成
+            //    '/<id>/<id>/images'，導致實際送出的 URL 是錯的。
             if (line.contains("<" + h + ">")) {
                 continue;
             }

@@ -1,0 +1,54 @@
+%% ======================================================================
+%% gherkin/assembly.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：Behavioral 模式產生 Gherkin 時組合完整 prompt。
+%% 什麼時候送：前端選 Behavioral Blackbox 時；實驗 C0～C6 不會用到。
+%% 程式：UserBehaviorGPT.buildGherkinPromptWithCustom()
+%% ======================================================================
+%% ▼ part01：{{mainPrompt}} = gherkin/gherkin_prompt.txt 的內容（讀不到時用 gherkin/default_prompt.txt）。
+<<<part01>>>
+{{mainPrompt}}
+
+
+%% ▼ part02：有自訂指令才送。{{value2}} = 前端 Customed Prompt 的內容。
+<<<part02>>>
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 用戶自定義 Gherkin 生成指令（優先級：高）:
+{{CUSTOM_PROMPT_SEPARATOR}}
+{{value2}}
+{{CUSTOM_PROMPT_SEPARATOR}}
+ 重要提醒：請在生成 Gherkin 測試案例時特別注意並優先遵循上述自定義指令。
+如果自定義指令與標準 Gherkin 格式有衝突，請以自定義指令為準並適當調整格式。
+{{CUSTOM_PROMPT_SEPARATOR}}
+
+
+%% ▼ part03：上傳檔案區塊開頭。
+<<<part03>>>
+=== 以下是要分析的前端程式碼檔案內容 ===
+
+
+%% ▼ part04：上傳的每個前端檔案一次：{{value1}} 檔名，{{value2}} 全文，{{value3}} 分隔線。
+<<<part04>>>
+檔案名稱: {{value1}}
+檔案內容:
+{{value2}}
+{{value3}}
+
+
+%% ▼ part05：最後指示。
+<<<part05>>>
+=== 請根據上述前端程式碼生成 Gherkin 測試案例 ===
+
+%% ▼ part06：有自訂指令時的補充。
+<<<part06>>>
+ 生成要求：
+- 嚴格遵循前面提到的自定義指令
+- 確保生成的測試案例符合 BDD 最佳實踐
+- 如有衝突，以自定義指令為準
+- 保持 Gherkin 格式的完整性和可讀性
+
+
+%% ▼ part07：沒有自訂指令時的補充。
+<<<part07>>>
+請確保生成的測試案例完整、具體且符合 BDD 最佳實踐。
+
+

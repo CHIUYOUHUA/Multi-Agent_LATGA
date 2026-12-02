@@ -1,0 +1,263 @@
+%% ======================================================================
+%% interactive/enriched_prompt.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：把使用者在問答的回答轉成規則文字。這份不單獨送給 LLM：組好的文字當作「使用者規則」，
+%%       交給 Agent ①（agentprompt/agent1_request 的 user_rules）和合併後修復（karate/runtime_repair 的 {{customPrompt}}）。
+%% 什麼時候：只有前端 AI Test Design Assistant 開（ON）才送；實驗 C1～C6 都關問答，不會送。
+%% 程式：InteractiveValidator.buildEnrichedPromptWithOptions()、buildTopicSpecificInstruction()、buildFreeTextInstruction()
+%% ======================================================================
+%% ▼ part01：開頭。
+<<<part01>>>
+【使用者確認的等價劃分規則 — 優先於 Swagger 推論，LLM 必須嚴格遵守】
+
+╔══════════════════════════════════════════════════════════════════╗
+║  ★ 硬性規則（最高優先，任何情況下都不可違反）                  ║
+╚══════════════════════════════════════════════════════════════════╝
+
+硬性規則 1 — 「資源不存在」永遠是 NEGATIVE_4XX（404），不是 5xx：
+  ❌ 禁止：把「不存在的資源 ID」等「資源不存在」的 Scenario 斷言寫成 match [500, 502, 503]
+  ✅ 正確：match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  理由：HTTP 404 Not Found 是 4xx 用戶端錯誤，不是伺服器崩潰（5xx）
+
+硬性規則 2 — 「無效格式值」和「超出範圍值」只能放進負向 Examples，不能放正向：
+  ❌ 禁止：在正向 Scenario Outline 的 Examples 裡放超出範圍或型別錯誤的值（例如 minimum 是 1 卻放 0、整數參數放 abcde）
+  ✅ 正確：正向 Examples 只放 API 能正常處理的合法值（符合 Swagger 約束或 API 實際接受的值）
+  ✅ 正確：無效值只出現在「4xx 負向 Scenario Outline」的 Examples
+  理由：混入無效值的正向 Scenario 會得到 400/404/500，永遠不通過
+
+硬性規則 3 — 5xx Scenario 只在以下情況生成：
+  ✅ 使用者明確說「這個 API 可能因為伺服器問題（DB 斷線、OOM）回 500」
+  ❌ 禁止：因為「輸入不合法」就生成 5xx Scenario
+  ❌ 禁止：不確定時就生成 5xx Scenario（預設不生成）
+
+硬性規則 4 — 斷言清單的三個等價類別絕對不可混合：
+  POSITIVE     → Then match [200, 201, 202, 204] contains responseStatus
+  NEGATIVE_4XX → Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  NEGATIVE_5XX → Then match [500, 502, 503] contains responseStatus
+  ❌ 禁止 match [400, 500]、match [200, 404]、match [400, 401, 500] 等混合清單
+
+
+%% ▼ part02：「使用者回答」區塊標題，有回答才送。
+<<<part02>>>
+═══ 使用者回答 → 具體測試生成指令 ═══
+
+
+%% ▼ part03：每題一次。{{qId}} = 題號。
+<<<part03>>>
+── {{qId}} ──
+
+%% ▼ part04：每個選的選項：{{opt_label}} 選項說明，{{value2}} EP 類別，{{value3}} 對應的斷言，{{value4}} part16～30 依題目主題組出的指示。
+<<<part04>>>
+  使用者選擇：{{opt_label}}
+  EP 類型：{{value2}}
+  Karate 斷言：Then {{value3}}
+{{value4}}
+%% ▼ part05：{{extra}} = 使用者在選項之外自己打的補充。
+<<<part05>>>
+  使用者補充：{{extra}}
+
+%% ▼ part06：{{bracketEpType}} = 回答裡帶的 EP 類別（沒有對應選項時）。
+<<<part06>>>
+  使用者 EP 類別：{{bracketEpType}}
+
+%% ▼ part07：{{value1}} = 選的值。
+<<<part07>>>
+  選擇的選項值：{{value1}}
+
+%% ▼ part08：{{value1}} 對應的斷言，{{value2}} EP 類別。
+<<<part08>>>
+  Karate 斷言：Then {{value1}}
+  → 識別為 {{value2}} 情境，斷言使用：{{value1}}
+
+%% ▼ part09：EP 類別認不得時送。
+<<<part09>>>
+  → 請依此說明決定 EP 類型和斷言方向
+
+%% ▼ part10：純自由輸入：{{ans}} 使用者打的字，{{value2}} part31～34 組出的指示。
+<<<part10>>>
+  使用者說明：{{ans}}
+  {{value2}}
+
+%% ▼ part11：每題結尾。
+<<<part11>>>
+
+
+%% ▼ part12：{{MARKER_USER_ANSWERED}} = 程式用來辨認「使用者有回答」的標記。
+<<<part12>>>
+{{MARKER_USER_ANSWERED}}
+
+%% ▼ part13：{{MARKER_USER_CONFIRMED_5XX}} = 程式用來辨認「使用者確認會回 5xx」的標記。
+<<<part13>>>
+{{MARKER_USER_CONFIRMED_5XX}}
+
+%% ▼ part14：有回答時的結尾。
+<<<part14>>>
+
+
+%% ▼ part15：斷言規則。{{STATUS_POSITIVE}} {{STATUS_NEG_4XX}} {{STATUS_NEG_5XX}} = 正向、4xx、5xx 的狀態碼斷言寫法。
+<<<part15>>>
+═══ 斷言規則（強制，不可混合）═══
+
+POSITIVE     → Then {{STATUS_POSITIVE}}
+NEGATIVE_4XX → Then {{STATUS_NEG_4XX}}
+NEGATIVE_5XX → Then {{STATUS_NEG_5XX}}
+❌ 4xx 和 5xx 必須在不同 Scenario，不可出現在同一個 match 清單
+❌ 正向和負向必須在不同 Scenario
+
+4xx 適用情境（用戶端輸入錯誤，以下情況一律用 NEGATIVE_4XX）：
+  • 資源不存在（404 Not Found）← 最常見的誤判！這是 4xx 不是 5xx
+  • 參數格式錯誤（字串傳給整數型參數、特殊字元等）
+  • 參數值超出合法範圍（超過 min/max）
+  • 必填參數缺失
+
+5xx 適用情境（伺服器基礎設施問題，不因使用者輸入而觸發）：
+  • 資料庫連線中斷
+  • 第三方服務崩潰
+  • 記憶體不足（OOM）
+  • 預設：不生成 5xx Scenario，除非使用者明確確認
+
+╔══════════════════════════════════════════════════════════════════╗
+║  ★ Scenario 生成規則（必須遵守 Examples 最低數量）              ║
+╚══════════════════════════════════════════════════════════════════╝
+
+結構規則：
+  完全沒有參數（path、query、header、body 都沒有）→ 只生成正向 Scenario，禁止負向。
+  有任何參數 → 生成正向 Outline + 4xx 負向 Outline（5xx 僅在確認後生成）。
+  每個端點每種類別一個 Outline，多筆測試值放在 Examples，禁止重複。
+
+╔══════════════════════════════════════════════════════════════════╗
+║  ★ 強制 Examples 最低數量（最重要，違反即重新生成）             ║
+╚══════════════════════════════════════════════════════════════════╝
+
+每個端點的每種 Scenario Outline 的 Examples 數量強制要求：
+
+【正向 Scenario（POSITIVE / 2xx）】
+  ✅ 最少 10 筆 Examples（強制），最多不限
+  正向 Examples 必須覆蓋以下類別（每類至少 1~2 筆）：
+    ① 最典型的正常輸入（API 最常見用途）
+    ② 邊界值下界（最小合法值）
+    ③ 邊界值上界（最大合法值）
+    ④ 大小寫變體（如果參數是字串且 API 不區分大小寫）
+    ⑤ 不同有效資料樣本（例如不同的 ID、名稱或其他欄位值）
+    ⑥ 中間值（非邊界的普通合法值）
+    ⑦ 特殊合法格式（如帶連字號、帶底線的合法字串）
+  ❌ 禁止正向 Examples 少於 10 筆
+  ❌ 禁止在正向 Examples 放任何無效值（格式錯誤 / 超出範圍 / 不存在資源）
+
+【4xx 負向 Scenario（NEGATIVE_4XX）】
+  ✅ 最少 5 筆 Examples（強制），最多不限
+  4xx 負向 Examples 必須覆蓋以下類別（每類至少 1 筆）：
+    ① 不存在的資源識別碼（→ 404）
+    ② 格式完全錯誤的值（如數字參數傳字串，→ 400/422）
+    ③ 超出範圍的值（太大 / 太小，→ 400/422）
+    ④ 放得進表格的非法組合（如 ZZZZ、XX99，→ 400）
+    ⑤ 其他非法字串（如純數字當字串）
+  特殊字元、空白、空字串、null、注入字串放不進 Examples，程式會另外產生，不用寫。
+  ❌ 禁止 4xx 負向 Examples 少於 5 筆
+  ❌ 禁止在 4xx 負向 Examples 放任何合法的正常值
+
+【5xx 負向 Scenario（NEGATIVE_5XX）】
+  僅在使用者明確確認有 5xx 情境時生成。
+  若生成，最少 3 筆 Examples，代表不同的觸發伺服器錯誤的輸入場景。
+
+【完全沒有參數的端點】
+  只生成一個不帶 Examples 的 Scenario（非 Outline），測試一次即可。
+
+╔══════════════════════════════════════════════════════════════════╗
+║  補強後 Swagger 的端點：不得因 Swagger 原本缺少資訊而減少數量  ║
+╚══════════════════════════════════════════════════════════════════╝
+
+  → Swagger 補強已完成，資訊已補充完整
+  → 即使原始 Swagger 缺少 4xx response 定義 / parameter description / example，
+     仍必須生成足量 Examples（正向 ≥10 筆，4xx 負向 ≥5 筆）
+  → 使用合理推論填補缺失資訊，不以「Swagger 不完整」為由減少 Scenario
+
+如果使用者未回答某個問題，依 Swagger 規格的 minimum / maximum / enum 推論，
+仍須達到上述最低 Examples 數量要求。
+
+
+%% ▼ part16：主題 path_confirm（使用者說路徑不對）。{{label}} = 選項說明。
+<<<part16>>>
+  ⚠️  部分 endpoint 路徑不正確，請移除或修正下列路徑後再生成：
+      使用者說明：{{label}}
+  指令：只測試使用者確認正確的 endpoint，移除錯誤路徑的 Scenario。
+
+%% ▼ part17：主題 path_confirm（路徑正確）。
+<<<part17>>>
+  ✅ 所有 endpoint 路徑已確認正確，可以全部測試。
+
+%% ▼ part18：主題 boundary。{{label}} = 選項說明（含具體測試值）。
+<<<part18>>>
+  指令：{{label}}
+
+%% ▼ part19：主題 boundary。
+<<<part19>>>
+  → 正向 Examples 值從此範圍內選取
+  → 不要使用此範圍以外的值作為正向 Examples
+
+%% ▼ part20：主題 boundary。
+<<<part20>>>
+  → 4xx 負向 Examples 使用超出此範圍的值
+
+%% ▼ part21：主題 query_param。{{label}} = 選項說明。
+<<<part21>>>
+  指令：{{label}}
+
+%% ▼ part22：主題 query_param。
+<<<part22>>>
+  → query param 只使用合法值（不傳 0 或負數）
+
+%% ▼ part23：主題 query_param。
+<<<part23>>>
+  → query param 傳入非法值（0、負數、或超出範圍）時預期 4xx
+  → 如果 query param 是可選的，不傳該 param 視為正向（API 有預設值）
+
+%% ▼ part24：主題 invalid。{{label}} = 選項說明。
+<<<part24>>>
+  指令：{{label}}
+
+%% ▼ part25：主題 invalid，{{STATUS_NEG_4XX}} = 4xx 斷言寫法。
+<<<part25>>>
+  ⚠️  自動修正：此情境屬於用戶端錯誤（HTTP 4xx），不是伺服器錯誤（5xx）。
+  → 已覆蓋為 NEGATIVE_4XX
+  → 斷言使用：{{STATUS_NEG_4XX}}
+  → 不生成 5xx Scenario 用於此情境
+
+%% ▼ part26：主題 invalid，{{STATUS_NEG_5XX}} = 5xx 斷言寫法。
+<<<part26>>>
+  → 無效輸入觸發伺服器錯誤，預期 5xx
+  → 使用 5xx 全集斷言：{{STATUS_NEG_5XX}}
+  → 加上 # API_BUG 注解（無效輸入回 5xx 是 API 異常行為）
+
+%% ▼ part27：主題 invalid，{{STATUS_NEG_4XX}} = 4xx 斷言寫法。
+<<<part27>>>
+  → 無效輸入預期 4xx（包含 404 Not Found）
+  → 使用 4xx 全集斷言：{{STATUS_NEG_4XX}}
+  → 不生成 5xx Scenario 用於此類無效輸入
+
+%% ▼ part28：主題 server。{{label}} 選項說明，{{STATUS_NEG_5XX}} 5xx 斷言寫法。
+<<<part28>>>
+  → 生成 5xx 負向 Scenario，斷言：{{STATUS_NEG_5XX}}
+  指令：{{label}}
+
+%% ▼ part29：主題 server。
+<<<part29>>>
+  → 不生成 5xx Scenario（使用者確認不預期伺服器錯誤）
+
+%% ▼ part30：其他主題。{{label}} 選項說明，{{value2}} 補充。
+<<<part30>>>
+  指令：{{label}}
+  → 依 EP 類型 {{value2}} 生成對應 Scenario
+
+%% ▼ part31：自由輸入：{{text}} = 使用者打的字。
+<<<part31>>>
+使用者指定：「{{text}}」
+
+%% ▼ part32：自由輸入提到 5xx 時。{{STATUS_NEG_5XX}} = 5xx 斷言寫法。
+<<<part32>>>
+  → 識別為 5xx 負向情境，斷言使用：{{STATUS_NEG_5XX}}
+%% ▼ part33：自由輸入提到 4xx 時。{{STATUS_NEG_4XX}} = 4xx 斷言寫法。
+<<<part33>>>
+  → 識別為 4xx 負向情境，斷言使用：{{STATUS_NEG_4XX}}
+%% ▼ part34：自由輸入沒提到狀態碼時。
+<<<part34>>>
+  → 請依此說明決定 EP 類型和斷言方向

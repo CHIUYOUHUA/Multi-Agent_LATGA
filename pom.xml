@@ -30,7 +30,9 @@
         <java.version>17</java.version>
         <spring-ai.version>1.0.0-M6</spring-ai.version>
         <!-- 🆕 新增Karate版本管理 -->
-        <karate.version>1.4.1</karate.version>
+        <!-- 1.4.1 cannot run on Java 22+. The application is launched with JDK 23. -->
+        <karate.version>1.5.2</karate.version>
+        <langchain4j.version>1.17.2</langchain4j.version>
     </properties>
     <dependencies>
         <!-- Spring Boot Web -->
@@ -61,14 +63,14 @@
 
         <!-- 🆕 Karate核心依賴 - 用於執行測試驗證 -->
         <dependency>
-            <groupId>com.intuit.karate</groupId>
+            <groupId>io.karatelabs</groupId>
             <artifactId>karate-core</artifactId>
             <version>${karate.version}</version>
         </dependency>
 
         <!-- karate測試 - 保持test scope用於實際測試 -->
         <dependency>
-            <groupId>com.intuit.karate</groupId>
+            <groupId>io.karatelabs</groupId>
             <artifactId>karate-junit5</artifactId>
             <version>${karate.version}</version>
             <scope>test</scope>
@@ -118,10 +120,18 @@
             <artifactId>spring-ai-openai-spring-boot-starter</artifactId>
         </dependency>
 
-        <!-- Claude -->
+        <!-- LangChain4j：所有 Agent 都用它實作（模型的選擇在 ChatModelSelectorConfig） -->
         <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-anthropic-spring-boot-starter</artifactId>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-open-ai</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-anthropic</artifactId>
         </dependency>
 
         <!-- WebSocket 支援 (Swagger 互動修復) -->
@@ -139,6 +149,13 @@
                 <groupId>org.springframework.ai</groupId>
                 <artifactId>spring-ai-bom</artifactId>
                 <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-bom</artifactId>
+                <version>${langchain4j.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

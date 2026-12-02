@@ -1,0 +1,55 @@
+%% ======================================================================
+%% swagger/repair_analysis.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：請 LLM 找出 Swagger 缺漏或錯誤的地方。
+%% 什麼時候送：前端選 EditorGPT Mode 上傳 Swagger 時（Swagger Repair Assistant）；實驗 C0～C6 不會用到。
+%% 程式：SwaggerRepairService.buildAnalysisPrompt()
+%% ======================================================================
+%% ▼ part01：{{value1}} = 上傳的 Swagger 檔（例如 openapi.json）全文的前 8000 字。
+<<<part01>>>
+你是 Swagger/OpenAPI 文件品質分析師。分析以下 Swagger 文件，找出可以改善的問題。
+
+【檢查項目（依優先序）】
+HIGH：
+  - POST/PUT/PATCH requestBody 缺少 schema
+  - 缺少 4xx response 定義
+  - parameters 缺少 type 或 schema
+
+MEDIUM：
+  - parameters 或 properties 缺少 description
+  - 語意上明顯是有限集合的參數缺少 enum（如 status、type、role）
+  - 已有 enum 但值明顯錯誤或不合理（例如數值範圍離譜、格式不一致、明顯超出合理範圍的值）
+    → 這種情況也用 category=MISSING_ENUM 回報，suggestion 填正確的 enum 清單
+  - type 與實際用途不符（例如數量用 string 而非 integer）→ category=INVALID_TYPE
+  - 缺少 example 值
+
+LOW：
+  - description 過短（少於 5 字）
+  - 缺少 summary
+
+【重要規則】
+- 相同名稱的參數若在多個 endpoint 都有相同問題，dedupeKey 要一致（只會問一次）
+- dedupeKey 格式：paramName:category（例如 "name:MISSING_DESCRIPTION"）
+- 若參數名稱跨 endpoint 不同則 dedupeKey 留空（每個獨立問）
+- 若文件沒有任何問題，輸出 NO_ISSUES
+- **location 格式為強制規定**，系統會用此欄位解析參數名稱以精準定位修改：
+  - 參數相關問題：必須是 "{METHOD} {PATH} > parameters > {參數名稱}"
+    例如："GET /users/{id} > parameters > id"
+  - requestBody/response 相關問題：用 "{METHOD} {PATH} > responses" 或 "{METHOD} {PATH} > requestBody"
+  - 絕對不要在 location 中省略 "> parameters > {名稱}" 這個結尾，否則系統無法定位欄位
+
+【輸出格式（每行一個問題，欄位用 §§ 分隔，共 8 欄）】
+ISS_001§§MISSING_DESCRIPTION§§POST /resources§§POST /resources > parameters > name§§name 參數缺少 description§§MEDIUM§§建議：資源的顯示名稱，3-20 字元§§name:MISSING_DESCRIPTION
+ISS_002§§MISSING_ENUM§§GET /resources/{kind}§§GET /resources/{kind} > parameters > kind§§kind 的 enum 值不合理（格式不一致）§§MEDIUM§§建議改為一致的值，例如：typeA,typeB,typeC§§kind:MISSING_ENUM
+
+欄位說明：
+  欄1 = issue ID（ISS_001 起）
+  欄2 = category（MISSING_DESCRIPTION / MISSING_ENUM / MISSING_EXAMPLE / INVALID_TYPE / WRONG_FORMAT / MISSING_RESPONSE_CODE / MISSING_SCHEMA / OTHER）
+  欄3 = endpoint（"POST /resources"）
+  欄4 = location（詳細位置，格式見上方規定）
+  欄5 = description（說明缺少或錯誤什麼）
+  欄6 = severity（HIGH / MEDIUM / LOW）
+  欄7 = suggestion（建議的具體值；MISSING_ENUM 請用逗號分隔的合理值清單）
+  欄8 = dedupeKey（可空）
+
+Swagger 文件：
+{{value1}}

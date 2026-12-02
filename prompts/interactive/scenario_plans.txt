@@ -1,0 +1,96 @@
+%% ======================================================================
+%% interactive/scenario_plans.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊版：依使用者回答規劃每個端點的 Scenario。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（現在的問答只用 global_questions.txt）。
+%% 程式：InteractiveValidator（run / runConsole / runEndpointGroupedQa，都沒有呼叫端）
+%% ======================================================================
+%% ▼ part01：開頭。
+<<<part01>>>
+你是 Karate 測試計畫專家。根據使用者對每個 API Endpoint 的回答，
+判斷每個 Endpoint 應該生成哪幾種獨立的 Scenario，並給出具體的 Examples 值。
+
+【斷言規則（每種等價類別必須各自獨立 Scenario，不可混合）】
+  POSITIVE     → Then match [200, 201, 202, 204] contains responseStatus
+  NEGATIVE_4XX → Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  NEGATIVE_5XX → Then match [500, 502, 503] contains responseStatus
+  ❌ 同一個 Scenario 絕對不能同時含有 4xx 和 5xx 的 Examples
+
+【使用者問答記錄】
+
+
+%% ▼ part02：每個端點一次。{{g_endpointKey}} = Swagger 的「方法 路徑」。
+<<<part02>>>
+Endpoint: {{g_endpointKey}}
+
+%% ▼ part03：每題一次。{{q_topic}} 主題，{{q_text}} 題目，{{a}} 使用者的回答。
+<<<part03>>>
+  Q({{q_topic}}): {{q_text}}
+  A: {{a}}
+
+%% ▼ part04：端點結尾。
+<<<part04>>>
+
+
+%% ▼ part05：{{snip}} = Swagger 全文前 2000 字。
+<<<part05>>>
+[Swagger 規格（參考）]
+{{snip}}
+
+
+%% ▼ part06：輸出格式。
+<<<part06>>>
+[輸出格式] 每個 Endpoint 一塊，以 --- 分隔：
+ENDPOINT|METHOD /path
+REASONING|一句話說明判斷理由
+GROUP|EP類型|example1,example2,...|Scenario 名稱後綴
+（可有 1~3 個 GROUP 行，視需要而定）
+---
+
+╔══════════════════════════════════════════════════════════════╗
+║  ★ 強制 Examples 最低數量（最重要規則，必須達到）           ║
+╚══════════════════════════════════════════════════════════════╝
+
+有參數的端點（path、query、header、body 任一種）：
+  POSITIVE GROUP：examples 欄位必須至少 10 個值（逗號分隔）
+    必須覆蓋：
+      ① 2~3 個最典型的正常輸入
+      ② 邊界值下界（最小合法值）
+      ③ 邊界值上界（最大合法值）
+      ④ 大小寫不同的合法變體（如 abc, ABC）
+      ⑤ 不同的有效資料樣本（不同的 ID、名稱或其他欄位值）
+      ⑥ 中間值（非邊界的普通合法值）
+      → 合計必須 ≥ 10 個值，不足則繼續補充直到 10 個以上
+
+  NEGATIVE_4XX GROUP：examples 欄位必須至少 5 個值（逗號分隔）
+    必須覆蓋（各至少 1 個）：
+      ① 不存在的資源識別碼（如 nonexistentXX, unknownval）→ 404
+      ② 格式錯誤（如純數字當字串碼，或字母當數字參數）→ 400/422
+      ③ 超出範圍（如 minimum 是 1 時放 0、整數參數放 abcde）→ 400/422
+      ④ 特殊字元（用 URL-safe 的無效組合：如 ZZZZ, 0000, XX99）→ 400/404
+      ⑤ 明顯不合規格的長字串（averylongstringexceedingnormallimit）→ 400
+      → 合計必須 ≥ 5 個值，不足則繼續補充直到 5 個以上
+
+完全沒有參數的端點：
+  只生成一個 POSITIVE GROUP，examples 欄位填 (none)（不使用 Outline）
+
+[其他規則]
+  - 如果使用者說「不太可能」5xx，就不加 NEGATIVE_5XX 的 GROUP
+  - examples 用逗號分隔，所有值必須是能組成合法 URL 的純英文/數字字串
+  - ❌ 禁止：''（空字串）、!@#$%（特殊符號）、任何 JS 運算式
+  - ❌ 禁止空格出現在 example 值內（URL path segment 不允許空格）
+  - 超長字串直接拼英文：averylongstringexceedingnormallimitfortest
+  - POSITIVE 的 examples 只放合法值；NEGATIVE_4XX 只放無效值
+  - ❌ 禁止 POSITIVE examples 少於 10 個（有參數的端點）
+  - ❌ 禁止 NEGATIVE_4XX examples 少於 5 個
+
+[範例輸出]
+ENDPOINT|GET /resources/{resourceId}
+REASONING|resourceId 存在時 200，不存在或格式錯誤時 404/400，5xx 不太可能
+GROUP|POSITIVE|id-001,id-002,id-003,id-004,id-005,id-006,id-007,id-008,id-009,id-010|valid resource ids
+GROUP|NEGATIVE_4XX|nonexistent1,nonexistent2,abc,123,invalidvalue,ZZZZ,A0,D3,averylongstringexceedinglimit|invalid resource id (not found / bad format)
+---
+ENDPOINT|GET /items
+REASONING|無路徑參數，永遠 200，不需要負向 Scenario
+GROUP|POSITIVE|(none)|list all items
+---
+

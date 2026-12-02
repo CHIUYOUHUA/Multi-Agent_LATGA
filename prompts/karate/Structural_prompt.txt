@@ -1,0 +1,80 @@
+%% ======================================================================
+%% karate/Structural_prompt.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：Structural 模式產生 Karate 骨架的主要指示（A 線 STEP 2，呼叫一次 LLM）。
+%% 什麼時候送：每次 Structural 生成都送（C1～C6 都會用）。
+%% 程式：KarateGeneratorGPT.loadPromptForMode() → generateInitialContent()，整份讀入、去掉頭尾空白。
+%% 送出順序：karate/generation part01（斷言規則）→ karate/strategy（每個端點的策略）
+%%         → karate/generation part02～04（端點清單）→ 本檔 → fewshot/assembly（自訂指令、上傳檔案全文、範例）。
+%% 本檔沒有 {{}}。Swagger 和 ODG 的全文由 fewshot/assembly 的 part03 接在後面送出。
+%% ======================================================================
+I will provide you with the API's Swagger document and the dependency graph between all API operations. First, analyze the dependency graph to determine the total number of API operations. Then, use the dependency graph together with the Swagger document to generate Karate test cases. The generated tests must also follow the "Karate Test Script Generation Guidelines" listed below
+1. Ensure all operations defined in the Swagger specification are fully covered by the generated test cases.
+   * Each endpoint and its corresponding HTTP method (GET, POST, PUT, DELETE, etc.) SHALL appear at least once in a Scenario.
+2. Each Scenario tests exactly one status category (see rule 21). Cases expected to succeed and cases expected to fail go in different Scenarios.
+3. The Scenario design SHALL consider dependencies between operations. When an operation depends on another, create what it needs inside the same Scenario, so that rule 12 still holds.
+4. Each parameterized endpoint MUST have test cases for every parameter, based on equivalence classes and boundary values:
+   * At least 5 positive cases (2xx success scenarios): Cover typical valid inputs, boundary valid values, different valid parameter combinations, and common business success scenarios.
+   * At least 5 negative cases (4xx error scenarios): Cover type errors, missing required parameters, out-of-boundary values, non-existent resources, and logic conflicts.
+   * ❌ DO NOT stop after generating only positive cases — both positive and negative cases are MANDATORY for every parameterized endpoint.
+   * ❌ DO NOT skip any endpoint.
+   * ❌ DO NOT repeat cases from the same equivalence class for the same parameter.
+   * For fixed-path endpoints with no parameters: generate exactly 1 positive Scenario; negative Scenarios are NOT required.
+   * 5xx negative Scenarios SHALL only be generated when there is clear evidence the server may crash.
+5. Each Scenario MUST be assigned a unique identifier using comments, e.g., #001, #002.
+6. Karate syntax correctness MUST be verified:
+   * Status checks use the Karate match form with a full set from rule 21, e.g.:
+     Then match [200, 201, 202, 204] contains responseStatus
+7. All content inside square brackets [] MUST remain on a single line; line breaks are not allowed.
+8. Authentication: do NOT write any API key, token or auth header in the script, even if the Swagger requires authentication. The program adds it to Background after you answer. Keep Background to the url definition.
+9. When using Scenario Outline with multiple parameter values, parameters MUST be correctly specified and enclosed with < >. The Examples section MUST NOT include comments:
+   And param page = '<page>'
+   Examples:
+     | page |
+     | 1    |
+     | 2    |
+     | 50   |
+     | 99   |
+     | 100  |
+10. It is not necessary to check the response content; only the status code needs to be verified.
+11. Given, When, Then steps MUST follow the format and structure as required by Swagger.
+12. All Scenarios MUST be independently executable.
+13. All parameters and variables MUST be correctly declared. Examples values MUST fit their Scenario: positive rows use valid values; each negative row violates exactly one parameter and keeps the others valid. Values that cannot be written in a '<x>' placeholder (null, blank strings, quotes, injection strings, missing fields, object shapes) are added by the program after you answer. Do NOT write them in Examples.
+14. Square brackets or multi-choice values MUST remain on a single line.
+15. The Then step MUST use the full set of the Scenario's category (rule 21), even if Swagger only documents some of those codes.
+16. Scenario Outline Examples MUST be formatted with line breaks for readability. Each Examples table MUST contain at least 5 data rows.
+17. After the last Scenario or Scenario Outline, no additional content MUST appear to avoid Karate script parsing errors.
+18. Do NOT use `Then status 200`, a <status> placeholder, or an expectedStatus column; always use the full-set match from rule 21.
+19. Every parameter of the operation MUST be used by a step (path, param, header or request) through a <fieldName> placeholder that has a column in Examples.
+20. The value assigned after def MUST include <fieldName> or a predefined valid value; empty values are not allowed.
+21. Status codes MUST NOT mix different categories. A Scenario uses exactly one of these full sets:
+    * Success: Then match [200, 201, 202, 204] contains responseStatus
+    * Client error: Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+    * Server error: Then match [500, 502, 503] contains responseStatus
+   Put each category in its own Scenario; never list a partial set or a single code.
+22. [MANDATORY] Every Scenario / Scenario Outline MUST include a `Given path '<exact Swagger path>'` step
+    that matches the operation's Swagger path — this is REQUIRED even when the endpoint has NO path parameters
+    at all (i.e. all inputs are query parameters). This requirement is independent of, and in addition to,
+    the `url` defined in Background. A Scenario with only `param` steps and no `path` step is INVALID,
+    because it never actually reaches the intended endpoint — it will silently hit the bare server root instead.
+    ✅ Correct:
+      Background:
+        * url 'https://api.example.com/v1'
+      Scenario Outline: ...
+        Given path '<the endpoint's exact path as defined in the Swagger document>'
+        And param q = '<q>'
+        ...
+    ❌ Incorrect (missing `Given path`, endpoint is NOT actually covered even though Background has a url):
+      Scenario Outline: ...
+        And param q = '<q>'
+        ...
+23. When referencing Examples values, they MUST be enclosed in < >; path variables do not require additional symbols like + or $.
+   * Example:
+     Given path '/resource/<resourceId>'
+     Given path '/resource/<parentId>/sub-resource/<childId>'
+   * ❌ DO NOT use string concatenation: Given path '/resource' + resourceId
+   * ❌ DO NOT use comma-separated path: Given path '/resource', resourceId
+24. Output format rules (Critical - affects extraction):
+    * The entire generated Karate script MUST be enclosed in a single ```karate code block.
+    * ❌ DO NOT output any analysis, explanation, commentary, or summary text outside the code block.
+    * ❌ DO NOT split the script into multiple code blocks.
+    * The code block MUST start with Feature: and contain all Scenarios without exception.

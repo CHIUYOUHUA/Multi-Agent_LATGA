@@ -108,7 +108,7 @@ public class ScenarioExtractor {
                 String scenarioName = extractScenarioName(trimmed);
                 if (pendingComments.length() > 0) {
                     commentMap.put(scenarioName, pendingComments.toString().trim());
-                    System.out.println(String.format("   保存註解 for '%s': %d 字元",
+                    if (LogRouter.VERBOSE) System.out.println(String.format("   保存註解 for '%s': %d 字元",
                             scenarioName, pendingComments.length()));
                 }
                 pendingComments = new StringBuilder();
@@ -178,7 +178,7 @@ public class ScenarioExtractor {
             }
 
             if (inBackground) {
-                if (trimmed.startsWith("Scenario")) {
+                if (trimmed.startsWith("Scenario") || trimmed.startsWith("@")) {
                     break;
                 }
                 background.append(line).append("\n");

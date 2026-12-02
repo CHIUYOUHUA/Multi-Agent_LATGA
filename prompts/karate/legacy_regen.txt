@@ -1,0 +1,86 @@
+%% ======================================================================
+%% karate/legacy_regen.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：舊的問答流程：問答後讓 LLM 以整份腳本重新生成。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（KarateGeneratorGPT 的 USE_PARAM_TABLE 固定為 true，改走 B 線參數表）。
+%% 程式：KarateGeneratorGPT.regenerateWithEquivalencePartitioning()
+%% ======================================================================
+%% ▼ part01：{{value1}} Swagger 端點數；{{endpointListStr}} 端點清單；{{mergedPrompt}} 自訂指令＋問答規則＋karate/ep_instruction。
+<<<part01>>>
+╔══════════════════════════════════════════════════════════════════╗
+║  任務：在現有 Karate 腳本基礎上「增補 Examples」，禁止刪除端點  ║
+╚══════════════════════════════════════════════════════════════════╝
+
+你的任務是【修改並輸出完整腳本】，規則如下：
+  1. 以「現有腳本」為基礎，保留所有 Feature:、Background:、所有 Scenario
+  2. ❌ 絕對禁止刪除任何端點的 Scenario
+  3. ❌ 絕對禁止只輸出部分端點（例如只輸出 2 個 Scenario 就停止）
+  4. 以下端點必須全部出現在輸出中（共 {{value1}} 個）：
+{{endpointListStr}}
+
+  修改內容：
+  ① 有路徑參數的端點（path 含 {}）：
+      正向 Scenario Outline → Examples 必須 ≥10 筆（若現有不足，補充到 10 筆以上）
+      4xx 負向 Scenario Outline → Examples 必須 ≥5 筆（若現有不足，補充到 5 筆以上）
+      若現有腳本只有 1 個正向 Outline，再加 1 個正向 Outline（不同情境）
+      若現有腳本沒有 4xx 負向 Outline，新增 1 個 4xx 負向 Outline
+  ② 固定路徑端點（path 無 {}）：
+      只需 1 個正向 Scenario（非 Outline），保留現有即可，禁止重複生成
+      ❌ 不可為固定路徑端點生成 Scenario Outline 或負向 Scenario
+
+╔══════════════════════════════════════════════════════════════════╗
+║  強制規則（違反任一條，整個輸出作廢）                          ║
+╚══════════════════════════════════════════════════════════════════╝
+
+【斷言規則】
+正向 Outline     → Then match [200, 201, 202, 204] contains responseStatus
+4xx 負向 Outline → Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+5xx 負向 Outline → Then match [500, 502, 503] contains responseStatus
+❌ 禁止 Then status 200 / status 400（單一 code）
+❌ 禁止混合 4xx 和 5xx 在同一個 match
+
+【Examples 值的規則】
+✅ 值必須是純英文/數字字串，能組成合法 URL path segment
+✅ 超長無效字串：averylongstringexceedingnormallimitfortest
+❌ 禁止：''（空字串）、單引號包裹的值（'abc'）、JS 表達式、特殊符號 !@#$%
+❌ 禁止：值中含空格（URL path segment 不允許空格）
+
+【路徑格式規則】
+✅ 正確：Given path '/api/v1/items/<itemId>'
+✅ 正確：Given path '/api/v1/orders/<orderId>/items/<itemId>'
+❌ 禁止逗號分隔：Given path '/api/v1/items', itemId
+❌ 禁止字串串接：Given path '/api/v1/items/' + itemId
+
+【使用者確認的等價劃分規則（補充 Examples 時依此生成值）】
+
+{{mergedPrompt}}
+
+
+%% ▼ part02：{{snippet}} = Swagger 的 paths 段（解析不到時用全文前 3000 字）。
+<<<part02>>>
+【Swagger paths 規格（所有端點定義）】
+{{snippet}}
+
+
+%% ▼ part03：{{currentContent}} = 目前的骨架腳本全文。
+<<<part03>>>
+╔══════════════════════════════════════════════════════════════════╗
+║  現有腳本（v1.1，必須保留所有端點，只增補/修正 Examples）       ║
+╚══════════════════════════════════════════════════════════════════╝
+
+{{currentContent}}
+
+
+%% ▼ part04：{{value1}} = Swagger 端點數。
+<<<part04>>>
+╔══════════════════════════════════════════════════════════════════╗
+║  輸出指令                                                       ║
+╚══════════════════════════════════════════════════════════════════╝
+
+請輸出【完整的】修改後 Karate feature 腳本：
+  • 包含 Feature:、Background:、以及所有 {{value1}} 個端點的 Scenario
+  • 有路徑參數端點：正向 ≥10 筆 Examples，4xx 負向 ≥5 筆 Examples
+  • 固定路徑端點：保留 1 個 Scenario，不重複
+  • 只回傳 Karate feature 腳本，以 ```karate 包覆，不加解釋
+  ❌ 禁止只輸出部分端點就結束
+  ❌ 禁止刪除現有 Scenario
+

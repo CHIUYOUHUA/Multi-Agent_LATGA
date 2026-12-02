@@ -1,5 +1,6 @@
 package SwaggerEditor;
 
+import Prompts.PromptLibrary;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
@@ -158,54 +159,7 @@ public class SwaggerRepairService {
     }
 
     private String buildAnalysisPrompt(String swagger) {
-        return """
-你是 Swagger/OpenAPI 文件品質分析師。分析以下 Swagger 文件，找出可以改善的問題。
-
-【檢查項目（依優先序）】
-HIGH：
-  - POST/PUT/PATCH requestBody 缺少 schema
-  - 缺少 4xx response 定義
-  - parameters 缺少 type 或 schema
-
-MEDIUM：
-  - parameters 或 properties 缺少 description
-  - 語意上明顯是有限集合的參數缺少 enum（如 status、type、role）
-  - 已有 enum 但值明顯錯誤或不合理（例如數值範圍離譜、格式不一致、年份卻給出 20200 這種荒謬值）
-    → 這種情況也用 category=MISSING_ENUM 回報，suggestion 填正確的 enum 清單
-  - type 與實際用途不符（例如年份用 string 而非 integer）→ category=INVALID_TYPE
-  - 缺少 example 值
-
-LOW：
-  - description 過短（少於 5 字）
-  - 缺少 summary
-
-【重要規則】
-- 相同名稱的參數若在多個 endpoint 都有相同問題，dedupeKey 要一致（只會問一次）
-- dedupeKey 格式：paramName:category（例如 "username:MISSING_DESCRIPTION"）
-- 若參數名稱跨 endpoint 不同則 dedupeKey 留空（每個獨立問）
-- 若文件沒有任何問題，輸出 NO_ISSUES
-- **location 格式為強制規定**，系統會用此欄位解析參數名稱以精準定位修改：
-  - 參數相關問題：必須是 "{METHOD} {PATH} > parameters > {參數名稱}"
-    例如："GET /users/{id} > parameters > id"
-  - requestBody/response 相關問題：用 "{METHOD} {PATH} > responses" 或 "{METHOD} {PATH} > requestBody"
-  - 絕對不要在 location 中省略 "> parameters > {名稱}" 這個結尾，否則系統無法定位欄位
-
-【輸出格式（每行一個問題，欄位用 §§ 分隔，共 7 欄）】
-ISS_001§§MISSING_DESCRIPTION§§POST /users§§POST /users > parameters > username§§username 參數缺少 description§§MEDIUM§§建議：使用者的登入名稱，3-20 字元§§username:MISSING_DESCRIPTION
-ISS_002§§MISSING_ENUM§§GET /events/{year}§§GET /events/{year} > parameters > year§§year 的 enum 值不合理（20200、202 等非真實年份）§§MEDIUM§§建議改為合理年份範圍，例如：2020,2021,2022,2023,2024,2025§§year:MISSING_ENUM
-
-欄位說明：
-  欄1 = issue ID（ISS_001 起）
-  欄2 = category（MISSING_DESCRIPTION / MISSING_ENUM / MISSING_EXAMPLE / INVALID_TYPE / MISSING_RESPONSE_CODE / MISSING_SCHEMA / OTHER）
-  欄3 = endpoint（"POST /users"）
-  欄4 = location（詳細位置，格式見上方規定）
-  欄5 = description（說明缺少或錯誤什麼）
-  欄6 = severity（HIGH / MEDIUM / LOW）
-  欄7 = suggestion（建議的具體值；MISSING_ENUM 請用逗號分隔的合理值清單）
-  欄8 = dedupeKey（可空）
-
-Swagger 文件：
-""" + swagger.substring(0, Math.min(swagger.length(), 8000));
+        return PromptLibrary.render("swagger/repair_analysis", "part01", "value1", swagger.substring(0, Math.min(swagger.length(), 8000)));
     }
 
     private List<RepairIssue> parseIssues(String raw) {
@@ -253,58 +207,13 @@ Swagger 文件：
         StringBuilder issueSb = new StringBuilder();
         for (int i = 0; i < targets.size(); i++) {
             RepairIssue iss = targets.get(i);
-            issueSb.append("Q").append(i + 1)
-                    .append(" [").append(iss.severity).append("] ")
-                    .append(iss.location).append(" — ").append(iss.description).append("\n");
+            issueSb.append(PromptLibrary.render("swagger/repair_questions", "part01", "n", i + 1, "iss_severity", iss.severity, "iss_location", iss.location, "iss_description", iss.description));
             if (!iss.suggestion.isBlank()) {
-                issueSb.append("  LLM 建議值: ").append(iss.suggestion.replace("\n", " ")).append("\n");
+                issueSb.append(PromptLibrary.render("swagger/repair_questions", "part02", "value1", iss.suggestion.replace("\n", " ")));
             }
         }
 
-        String prompt = """
-你是 Swagger 文件修復助理。為以下每個問題生成一道確認問題和 2~3 個修復選項。
-
-【重要】
-選項的「值」欄位（第4個欄位）必須是可直接套用的**純值**，不是 YAML 片段：
-  - MISSING_DESCRIPTION → 純文字描述，例如："使用者的登入名稱，3-20 字元"
-  - MISSING_ENUM        → 逗號分隔的合理值清單，例如："active,inactive,pending"
-  - MISSING_EXAMPLE     → 單一範例值，例如："john_doe123"
-  - INVALID_TYPE        → 單一 type 字串，例如："integer"
-  - WRONG_FORMAT        → 單一 format 字串，例如："date-time"
-  - MISSING_RESPONSE_CODE → 逗號分隔的狀態碼，可選描述，例如："400:Bad request,404:Not found"
-  - MISSING_SCHEMA      → 簡短描述 requestBody 用途，例如："包含使用者註冊資料的物件"
-❌ 絕對不要輸出 YAML 縮排格式（如 "  description: xxx"），只給純值本身
-❌ 絕對不要修改或提及任何 API 路徑
-
-【Swagger 文件片段】
-""" + ctx + """
-
-【問題清單】
-""" + issueSb + """
-
-【輸出格式】
-每個問題一個區塊，使用以下行格式：
-QUESTION§§Qx§§問題文字（說明建議修改什麼，並顯示建議值）§§提示
-OPT§§Qx§§acceptSuggestion§§採用建議值：{建議值的顯示文字}§§{純值}
-OPT§§Qx§§customInput§§自行輸入§§
-OPT§§Qx§§skipThisIssue§§跳過此問題§§
-
-規則：
-- 第一個選項必須是「acceptSuggestion」，第4欄是顯示文字，第5欄是上方規定的純值格式
-- 第二個選項固定是「customInput」（自行輸入，第5欄留空）
-- 最後一個選項固定是「skipThisIssue」（跳過，第5欄留空）
-
-【範例】
-QUESTION§§Q1§§POST /users 的 username 參數缺少 description，建議值：使用者的登入名稱，3-20 字元§§可直接採用或自行輸入
-OPT§§Q1§§acceptSuggestion§§採用建議值：使用者的登入名稱，3-20 字元§§使用者的登入名稱，3-20 字元
-OPT§§Q1§§customInput§§自行輸入§§
-OPT§§Q1§§skipThisIssue§§跳過此問題§§
-
-QUESTION§§Q2§§GET /events/{year} 的 year 參數 enum 值不合理（20200, 202），建議改為合理年份§§可直接採用或自行輸入
-OPT§§Q2§§acceptSuggestion§§採用建議值：2020,2021,2022,2023,2024,2025§§2020,2021,2022,2023,2024,2025
-OPT§§Q2§§customInput§§自行輸入§§
-OPT§§Q2§§skipThisIssue§§跳過此問題§§
-""";
+        String prompt = PromptLibrary.render("swagger/repair_questions", "part03", "ctx", ctx, "issueSb", issueSb);
 
         try {
             System.out.println("[SwaggerRepair] 批次生成 " + targets.size() + " 道問題...");
@@ -592,12 +501,7 @@ OPT§§Q2§§skipThisIssue§§跳過此問題§§
 
         StringBuilder sb = new StringBuilder();
         for (RepairQuestion q : answered) {
-            sb.append("---\n");
-            sb.append("id: ").append(q.id).append("\n");
-            sb.append("category: ").append(q.category).append("\n");
-            sb.append("location: ").append(q.location).append("\n");
-            sb.append("paramName: ").append(q.paramName.isBlank() ? "(無，整個 operation 層級)" : q.paramName).append("\n");
-            sb.append("使用者回答: ").append(resolvedAnswers.get(q.id)).append("\n");
+            sb.append(PromptLibrary.render("swagger/repair_patches", "part01", "q_id", q.id, "q_category", q.category, "q_location", q.location, "value4", q.paramName.isBlank() ? PromptLibrary.get("shared/fragments", "whole_operation") : q.paramName, "value5", resolvedAnswers.get(q.id)));
 
             // 附帶目前狀態當上下文，幫助 LLM 判斷該新增還是修改
             if (!q.paramName.isBlank()) {
@@ -605,53 +509,18 @@ OPT§§Q2§§skipThisIssue§§跳過此問題§§
                         findAllParametersByName(root, q.paramName);
                 if (!params.isEmpty()) {
                     JsonNode schema = peekSchema(params.get(0));
-                    sb.append("目前 schema: ")
-                            .append(schema != null ? schema.toString() : "{}").append("\n");
+                    sb.append(PromptLibrary.render("swagger/repair_patches", "part02", "value1", schema != null ? schema.toString() : "{}"));
                 }
             } else {
                 com.fasterxml.jackson.databind.node.ObjectNode operation = findOperation(root, q.location);
                 if (operation != null && "MISSING_RESPONSE_CODE".equals(q.category)) {
                     JsonNode responses = operation.get("responses");
-                    sb.append("目前 responses: ")
-                            .append(responses != null ? responses.toString() : "{}").append("\n");
+                    sb.append(PromptLibrary.render("swagger/repair_patches", "part03", "value1", responses != null ? responses.toString() : "{}"));
                 }
             }
         }
 
-        String prompt = """
-你是 OpenAPI/JSON Schema 專家。以下是一批 Swagger 修復題目，每題使用者都已經回答。
-請針對每一題生成「需要修改的 patch 內容」，並用一個 JSON 物件回傳所有結果，
-key 是題目 id（如 "Q1"），value 是該題要套用的 patch，格式依 category 規定如下：
-
-- category = MISSING_DESCRIPTION
-  → value 是純文字字串（最終要填入的 description）
-
-- category = MISSING_RESPONSE_CODE
-  → value 是物件，key 是狀態碼字串（如 "404"），value 是 {"description":"..."}
-  → 只放使用者回答提到、且「目前 responses」裡還沒有的狀態碼
-
-- category = MISSING_SCHEMA
-  → value 是完整 JSON schema 物件，例如：
-    {"type":"object","properties":{"username":{"type":"string"}},"required":["username"]}
-
-- 其他（MISSING_ENUM / INVALID_TYPE / WRONG_FORMAT / MISSING_EXAMPLE / OTHER）
-  → value 是 schema patch 物件，只放需要新增/修改的欄位
-  → 真的要刪除某欄位才設為 JSON null（例如 "format": null），不想動的欄位完全不要出現
-  → 數值範圍描述（如「年份要在 2000 到 2099 之間」）要輸出 minimum/maximum，不要塞進 enum
-  → ★ 不要刪除既有的 enum：若目前已有 enum 但新答案是範圍描述，只要輸出 minimum/maximum 即可，
-    不需要也不要輸出 "enum": null —— 程式會自動保留 enum 裡原本合法的值，
-    只把超出新範圍的壞值取樣替換成範圍內的新值
-  → 永遠不要讓 minimum > maximum
-
-★ 只生成「真的能判斷出具體值」的題目；若某題答案無法判斷出具體值，可以省略該題（不要硬掰）
-★ 絕對不要輸出整份 Swagger，只輸出最外層的 JSON 物件本身，不要 markdown code fence、不要任何說明文字
-
-【題目清單】
-""" + sb + """
-
-【輸出範例】
-{"Q1":"使用者的登入名稱，3-20 字元","Q2":{"type":"integer","minimum":2000,"maximum":2099},"Q3":{"404":{"description":"Resource not found"}}}
-""";
+        String prompt = PromptLibrary.render("swagger/repair_patches", "part04", "sb", sb);
 
         try {
             System.out.println("[SwaggerRepair] 批次生成 " + answered.size() + " 題的 patch...");
@@ -931,10 +800,10 @@ key 是題目 id（如 "Q1"），value 是該題要套用的 patch，格式依 c
      *
      * 泛化重點 —— 相容兩種規範寫法：
      *   - OpenAPI 3.x：欄位包在獨立的 "schema" 子物件裡，例如
-     *     { "name":"year", "in":"query", "schema": { "type":"integer", "enum":[...] } }
+     *     { "name":"number", "in":"query", "schema": { "type":"integer", "enum":[...] } }
      *   - Swagger 2.0：非 body 參數沒有 "schema" 子物件，
      *     type/enum/minimum/maximum 等欄位直接寫在參數物件本身，例如
-     *     { "name":"year", "in":"query", "type":"integer", "enum":[...] }
+     *     { "name":"number", "in":"query", "type":"integer", "enum":[...] }
      *
      * 若偵測到 Swagger 2.0 風格（已有 "type" 但沒有 "schema"，且 in != "body"），
      * 直接把整個 parameter 物件當作 schema 容器使用；
@@ -1382,21 +1251,7 @@ key 是題目 id（如 "Q1"），value 是該題要套用的 patch，格式依 c
 
     private String callLlmForFragment(String swagger, String location, String userInput) {
         String context = extractPathContext(swagger, location, 1500);
-        String prompt = """
-你是 Swagger 補強助理。根據使用者說明，生成最小 YAML 片段修正指定位置。
-只輸出 YAML 片段，不要輸出整個 Swagger，不要 markdown code fence。
-❌ 禁止修改任何 API 路徑 key
-✅ 只補充 description、example、enum、responses 等欄位內容
-
-位置: """ + location + """
-
-使用者說明: """ + userInput + """
-
-相關 Swagger 片段：
-""" + context + """
-
-請輸出最小 YAML 片段：
-""";
+        String prompt = PromptLibrary.render("swagger/repair_fragment", "part01", "location", location, "userInput", userInput, "context", context);
         try {
             String raw = callLlm(prompt);
             if (raw.startsWith("```")) {

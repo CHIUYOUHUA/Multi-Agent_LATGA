@@ -1,0 +1,135 @@
+%% ======================================================================
+%% karate/runtime_repair.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：合併後用 Karate 對真實 API 執行，腳本本身有錯時，請 LLM 修整份腳本。
+%% 什麼時候送：合併後 Agent 關（C1、C2、C3）而且程式修不好才送；合併後 Agent 開（C4、C5/C6）改由 Agent ②③④ 處理。
+%% 程式：KarateGeneratorGPT.fixDynamicErrors()
+%% ======================================================================
+%% ▼ part01：開頭（固定文字）。
+<<<part01>>>
+你是 Karate 測試腳本修正專家。請根據實際執行結果修正以下腳本的語法錯誤。狀態碼和預期不同是測試找到的問題，不能改狀態碼斷言。
+
+【斷言規則 — 三個等價類別必須嚴格分離，不可混合】
+
+等價類別 1：正向測試（合法輸入，API 應正常處理）
+  Then match [200, 201, 202, 204] contains responseStatus
+  適用：有效的資源參數、正常的業務請求、合法的邊界輸入值
+
+等價類別 2：4xx 負向測試（用戶端錯誤，API 拒絕請求）
+  Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  適用：不存在的資源（404）、格式錯誤的輸入（400）、權限不足（401/403）、超出範圍的參數值
+  例外：因為環境沒有提供認證而回 401/403 是環境問題，不要為此改斷言或腳本
+
+等價類別 3：5xx 負向測試（伺服器錯誤，服務異常）
+  Then match [500, 502, 503] contains responseStatus
+  適用：服務崩潰、第三方依賴失敗（通常難以主動觸發）
+
+❌ 絕對禁止的寫法：
+  Then status 200                                    ← 禁止單一 code
+  Then match [400, 500] contains responseStatus      ← 禁止 4xx+5xx 混合
+  Then match [200, 400] contains responseStatus      ← 禁止正向+負向混合
+  Then match [400, 401, 402, 403, 404, 405, 409, 422, 429, 500, 503] ← 禁止三者混合
+
+【判斷依據】根據 HTTP 實際回傳決定，不依賴 Scenario 名稱猜測：
+  實際回傳 2xx → 改為等價類別 1（正向全集）
+  實際回傳 4xx → 改為等價類別 2（4xx 全集）
+  實際回傳 5xx → 改為等價類別 3（5xx 全集）
+
+
+%% ▼ part02：「HTTP 結果不符」標題；有斷言和真實狀態碼對不上的列才送。
+<<<part02>>>
+【實際執行結果（以此為修正依據）】
+
+%% ▼ part03：依真實狀態碼四選一（2xx），填進 part07 的 {{correctAssertion}}。
+<<<part03>>>
+→ 改為正向全集：match [200, 201, 202, 204]
+%% ▼ part04：依真實狀態碼四選一（4xx），填進 part07 的 {{correctAssertion}}。
+<<<part04>>>
+→ 改為 4xx 全集：match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431]
+%% ▼ part05：依真實狀態碼四選一（5xx），填進 part07 的 {{correctAssertion}}。
+<<<part05>>>
+→ 改為 5xx 全集：match [500, 502, 503]
+%% ▼ part06：依真實狀態碼四選一（其他），填進 part07 的 {{correctAssertion}}。
+<<<part06>>>
+→ 無法判斷，請保留原斷言
+%% ▼ part07：每個不符一次。{{r_scenarioName}} Scenario；{{r_method}} {{r_url}} 實際送出的請求；{{assertedStr}} 腳本斷言的狀態碼；{{actual}} 真實 API 回的狀態碼。
+<<<part07>>>
+  Scenario '{{r_scenarioName}}'
+    {{r_method}} {{r_url}}
+    現有斷言：{{assertedStr}}  實際回傳：{{actual}}
+    {{correctAssertion}}
+
+
+%% ▼ part08：「Karate 執行期錯誤」標題（腳本本身寫錯，dry-run 看不出來）。
+<<<part08>>>
+【Karate 執行期錯誤（腳本本身寫錯，需修正）】
+
+%% ▼ part09：{{e}} = 每個執行期錯誤訊息。
+<<<part09>>>
+  {{e}}
+
+%% ▼ part10：執行期錯誤區塊結尾。
+<<<part10>>>
+常見原因：param / header 的字串值沒有加單引號（And param status = available 應寫成 And param status = 'available'）。
+語法錯誤只修正該 Scenario 的語法；非狀態碼的斷言失敗就依實際 response 修正那一步斷言。都不要改狀態碼斷言類別、不要改 Examples 的值。
+
+
+%% ▼ part11：{{value1}} = Karate 執行 log 的摘要（最多 6000 字）；有可修的錯誤才送。
+<<<part11>>>
+【Karate 執行紀錄（已整理，同一原因的列已合併；環境問題不用修）】
+{{value1}}
+
+
+%% ▼ part12：「斷言和 Swagger responses 不符」標題。
+<<<part12>>>
+【Swagger responses 定義問題】
+
+%% ▼ part13：每個不符一次。{{issue_scenarioName}} Scenario，{{issue_description}} 和 Swagger responses 對不上的地方。
+<<<part13>>>
+  Scenario '{{issue_scenarioName}}'：{{issue_description}}
+
+%% ▼ part14：Swagger responses 區塊結尾。
+<<<part14>>>
+
+
+%% ▼ part15：{{value1}} = 上傳的 Swagger 檔（例如 openapi.json）定義的端點數。
+<<<part15>>>
+【⚠️ Swagger 端點覆蓋提醒 — 修正後必須自我檢查】
+
+Swagger 規格定義了以下 {{value1}} 個端點，你的輸出必須涵蓋全部，不得遺漏任何一個：
+
+%% ▼ part16：{{ep}} = Swagger 的每個端點，一行一個。
+<<<part16>>>
+  - {{ep}}
+
+%% ▼ part17：端點清單結尾。
+<<<part17>>>
+
+✅ 強制要求：輸出的 Karate 腳本中，上列每個端點都必須至少有一個對應的 Scenario。
+❌ 禁止因修正斷言而意外刪除或遺漏任何端點的 Scenario。
+❌ 禁止生成重複的測試案例：同一端點相同 HTTP 方法 + 相同輸入值 + 相同斷言類別 = 重複，必須刪除多餘的那個。
+
+
+%% ▼ part18：{{content}} = 目前合併後的整份腳本。
+<<<part18>>>
+【需要修正的完整 Karate 腳本】
+```karate
+{{content}}
+```
+
+
+%% ▼ part19：{{customPrompt}} = 前端 Customed Prompt 的內容（開問答時也包含使用者規則）；沒有就不送。
+<<<part19>>>
+【額外要求】
+{{customPrompt}}
+
+
+%% ▼ part20：輸出要求（固定文字）。
+<<<part20>>>
+【輸出要求】
+1. 只修正執行結果顯示語法有問題的 Scenario，狀態碼斷言不能改
+2. 不修改 Examples 的測試值，不修改路徑（Karate 執行期錯誤例外：只修正該 Scenario 的語法）
+3. 每個 Scenario 只能使用三個等價類別之一，不可混合
+4. 確認輸出腳本涵蓋【Swagger 端點覆蓋提醒】中列出的所有端點，不得遺漏
+5. 移除重複的測試案例（相同端點 + 相同輸入 + 相同斷言類別視為重複），保留其中一個，端點不可因此沒有 Scenario
+6. 只回傳完整 Karate feature 腳本，不加任何解釋
+

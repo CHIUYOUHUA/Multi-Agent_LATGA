@@ -1,5 +1,6 @@
 package UserBehavior;
 
+import Prompts.PromptLibrary;
 import FileChooser.MultiFileChooser.FileData;
 
 import org.springframework.ai.chat.model.ChatResponse;
@@ -31,7 +32,7 @@ public class UserBehaviorGPT {
     private ChatModel chatModel;
 
     // Prompt 檔案路徑
-    private static final String PROMPT_FILE = "prompts/gherkin_prompt.txt";
+    private static final String PROMPT_FILE = "prompts/gherkin/gherkin_prompt.txt";
 
     // 輸出檔案路徑
     private static final String OUTPUT_DIRECTORY = "output/gherkin";
@@ -175,41 +176,27 @@ public class UserBehaviorGPT {
         StringBuilder prompt = new StringBuilder();
 
         // 1. 加入主要 Gherkin prompt
-        prompt.append(mainPrompt).append("\n\n");
+        prompt.append(PromptLibrary.render("gherkin/assembly", "part01", "mainPrompt", mainPrompt));
 
         //  2. 如果有自定義 prompt，優先加入
         if (customPrompt != null && !customPrompt.trim().isEmpty()) {
-            prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            prompt.append(" 用戶自定義 Gherkin 生成指令（優先級：高）:\n");
-            prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            prompt.append(customPrompt.trim()).append("\n");
-            prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n");
-            prompt.append(" 重要提醒：請在生成 Gherkin 測試案例時特別注意並優先遵循上述自定義指令。\n");
-            prompt.append("如果自定義指令與標準 Gherkin 格式有衝突，請以自定義指令為準並適當調整格式。\n");
-            prompt.append(CUSTOM_PROMPT_SEPARATOR).append("\n\n");
+            prompt.append(PromptLibrary.render("gherkin/assembly", "part02", "CUSTOM_PROMPT_SEPARATOR", CUSTOM_PROMPT_SEPARATOR, "value2", customPrompt.trim()));
         }
 
         // 3. 加入前端檔案內容
-        prompt.append("=== 以下是要分析的前端程式碼檔案內容 ===\n\n");
+        prompt.append(PromptLibrary.get("gherkin/assembly", "part03"));
 
         for (FileData fileData : frontendFiles) {
-            prompt.append("檔案名稱: ").append(fileData.getFileName()).append("\n");
-            prompt.append("檔案內容:\n");
-            prompt.append(fileData.getContent()).append("\n");
-            prompt.append("-".repeat(50)).append("\n\n");
+            prompt.append(PromptLibrary.render("gherkin/assembly", "part04", "value1", fileData.getFileName(), "value2", fileData.getContent(), "value3", "-".repeat(50)));
         }
 
         //  4. 最終指導（根據是否有自定義 prompt）
-        prompt.append("=== 請根據上述前端程式碼生成 Gherkin 測試案例 ===\n");
+        prompt.append(PromptLibrary.get("gherkin/assembly", "part05"));
 
         if (customPrompt != null && !customPrompt.trim().isEmpty()) {
-            prompt.append(" 生成要求：\n");
-            prompt.append("- 嚴格遵循前面提到的自定義指令\n");
-            prompt.append("- 確保生成的測試案例符合 BDD 最佳實踐\n");
-            prompt.append("- 如有衝突，以自定義指令為準\n");
-            prompt.append("- 保持 Gherkin 格式的完整性和可讀性\n\n");
+            prompt.append(PromptLibrary.get("gherkin/assembly", "part06"));
         } else {
-            prompt.append("請確保生成的測試案例完整、具體且符合 BDD 最佳實踐。\n\n");
+            prompt.append(PromptLibrary.get("gherkin/assembly", "part07"));
         }
 
         return prompt.toString();
@@ -268,7 +255,7 @@ public class UserBehaviorGPT {
         Path promptPath = Paths.get(PROMPT_FILE);
 
         try {
-            String content = Files.readString(promptPath, StandardCharsets.UTF_8).trim();
+            String content = PromptLibrary.stripComments(Files.readString(promptPath, StandardCharsets.UTF_8)).trim();
             System.out.println(" 已載入 Gherkin prompt 檔案: " + PROMPT_FILE);
             return content;
         } catch (IOException e) {
@@ -281,41 +268,7 @@ public class UserBehaviorGPT {
      * 取得預設的 Gherkin prompt
      */
     private String getDefaultGherkinPrompt() {
-        return """
-            你是一個專業的 BDD (Behavior-Driven Development) 測試專家，專門撰寫高品質的 Gherkin 測試案例。
-            
-            請根據提供的前端程式碼檔案，分析其功能和使用者行為，生成完整的 Gherkin Feature 文件。
-            
-            **分析重點：**
-            - UI 元件和互動功能
-            - 使用者操作流程和預期行為
-            - 表單驗證、按鈕點擊、頁面導航
-            - 不同使用者角色和權限
-            - 錯誤處理和邊界條件
-            
-            **Gherkin 格式要求：**
-            - 使用繁體中文撰寫
-            - 包含適當的標籤 (@ui, @smoke, @regression 等)
-            - 提供多個測試情境
-            - 使用 Given-When-Then 語法
-            
-            **輸出格式：**
-            ```gherkin
-            # language: zh-TW
-            Feature: [前端功能名稱]
-              作為 [使用者角色]
-              我希望 [具體需求]
-              以便 [達成目標]
-
-              @ui @smoke
-              Scenario: [測試情境]
-                Given [前置條件]
-                When [執行動作]
-                Then [預期結果]
-            ```
-            
-            請生成完整、專業的 Gherkin 測試案例。
-            """;
+        return PromptLibrary.get("gherkin/default_prompt");
     }
 
     /**

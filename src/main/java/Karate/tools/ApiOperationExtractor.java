@@ -115,7 +115,10 @@ public class ApiOperationExtractor {
 
         System.out.println(" 開始分析 " + fileDataList.size() + " 個文件...");
 
+        // 同一個檔案裡重複才是問題；Swagger 和 ODG 列出同一批操作是正常的
+        int duplicatedInsideFile = 0;
         for (FileData fileData : fileDataList) {
+            int before = allOperations.size();
             String fileName = fileData.getFileName().toLowerCase();
             String content = fileData.getContent();
             System.out.println(" 處理文件: " + fileName);
@@ -123,7 +126,7 @@ public class ApiOperationExtractor {
             try {
                 if (fileName.endsWith(".json") || fileName.contains("swagger")) {
                     // ✅ 修正：先嘗試 ODG JSON 格式，再嘗試 Swagger
-                    if (isOdgJson(content)) {
+                    if (isOdgJson(content) && !content.contains("\"paths\"")) {
                         List<ApiOperation> odgOps = extractFromOdgJson(content);
                         allOperations.addAll(odgOps);
                         sourceType = allOperations.size() == odgOps.size() ? "odg" : "mixed";
@@ -135,7 +138,7 @@ public class ApiOperationExtractor {
                         // suppressed detail log
                     }
                 } else if (fileName.endsWith(".yaml") || fileName.endsWith(".yml")) {
-                    List<ApiOperation> yamlOps = extractFromSwaggerYaml(content);
+                    List<ApiOperation> yamlOps = extractFromSwagger(content);
                     allOperations.addAll(yamlOps);
                     sourceType = allOperations.size() == yamlOps.size() ? "swagger" : "mixed";
                     System.out.println("   Swagger YAML: 提取了 " + yamlOps.size() + " 個操作");
@@ -175,18 +178,22 @@ public class ApiOperationExtractor {
                 System.err.println(" " + errorMsg);
                 e.printStackTrace();
             }
+            List<ApiOperation> fileOps = allOperations.subList(before, allOperations.size());
+            duplicatedInsideFile += fileOps.size() - new LinkedHashSet<>(fileOps).size();
         }
 
         Set<ApiOperation> uniqueOps = new LinkedHashSet<>(allOperations);
         ApiAnalysisResult result = new ApiAnalysisResult(new ArrayList<>(uniqueOps), sourceType);
         warnings.forEach(result::addWarning);
 
-        if (uniqueOps.size() < allOperations.size()) {
-            String dedupeMsg = String.format("發現重複操作 %d 個，已自動去重",
-                    allOperations.size() - uniqueOps.size());
+        int acrossFiles = allOperations.size() - uniqueOps.size() - duplicatedInsideFile;
+        if (duplicatedInsideFile > 0) {
+            String dedupeMsg = String.format("同一個檔案裡有 %d 個重複的操作，已自動去重", duplicatedInsideFile);
             result.addWarning(dedupeMsg);
             System.out.println(" " + dedupeMsg);
         }
+        if (acrossFiles > 0)
+            System.out.println(" " + acrossFiles + " 個操作在不同檔案都有列出（例如 Swagger 和 ODG），合併成一個");
 
         System.out.println(" 總計提取 " + uniqueOps.size() + " 個唯一操作");
         return result;
@@ -224,226 +231,16 @@ public class ApiOperationExtractor {
         return operations;
     }
 
-    private List<ApiOperation> extractFromSwagger(String jsonContent) {
+    /** Swagger / OpenAPI（JSON 或 YAML）交給 SwaggerSpec；解析不了才用通用比對。 */
+    private List<ApiOperation> extractFromSwagger(String content) {
         List<ApiOperation> operations = new ArrayList<>();
-
-        try {
-            boolean isOpenAPI3 = jsonContent.contains("\"openapi\"") &&
-                    (jsonContent.contains("\"3.0") || jsonContent.contains("\"3.1"));
-
-            if (isOpenAPI3) {
-                // suppressed detail log
-                operations.addAll(extractOpenAPI3Operations(jsonContent));
-                if (!operations.isEmpty()) {
-                    return operations;
-                }
-                // suppressed detail log
-            }
-
-            System.out.println("   使用 Swagger 2.0 解析");
-            Pattern pathsPattern = Pattern.compile("\"paths\"\\s*:\\s*\\{(.*?)\\}(?=\\s*,\\s*\"[^\"]*\"\\s*:|\\s*\\}\\s*$)",
-                    Pattern.DOTALL);
-            Matcher pathsMatcher = pathsPattern.matcher(jsonContent);
-
-            if (pathsMatcher.find()) {
-                String pathsContent = pathsMatcher.group(1);
-                Pattern pathPattern = Pattern.compile("\"([^\"]+)\"\\s*:\\s*\\{([^{}]*(?:\\{[^{}]*\\}[^{}]*)*)\\}",
-                        Pattern.DOTALL);
-                Matcher pathMatcher = pathPattern.matcher(pathsContent);
-
-                while (pathMatcher.find()) {
-                    String path = pathMatcher.group(1);
-                    String pathContent = pathMatcher.group(2);
-                    Pattern methodPattern = Pattern.compile("\"(get|post|put|delete|patch|head|options)\"\\s*:\\s*\\{([^{}]*(?:\\{[^{}]*\\}[^{}]*)*)\\}",
-                            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-                    Matcher methodMatcher = methodPattern.matcher(pathContent);
-
-                    while (methodMatcher.find()) {
-                        String method = methodMatcher.group(1);
-                        String methodContent = methodMatcher.group(2);
-                        String operationId = extractJsonValue(methodContent, "operationId");
-                        String summary = extractJsonValue(methodContent, "summary");
-                        operations.add(new ApiOperation(method, path, operationId, summary));
-                    }
-                }
-            }
-        } catch (Exception e) {
-            System.err.println("     Swagger 解析失敗: " + e.getMessage());
-            operations.addAll(extractFromGeneric(jsonContent));
+        SwaggerSpec spec = SwaggerSpec.parse(content);
+        if (!spec.isValid()) {
+            System.err.println("     Swagger 解析失敗: " + spec.parseError());
+            return extractFromGeneric(content);
         }
-
-        return operations;
-    }
-
-    /**
-     * ✅ 修正：OpenAPI 3.0.x 專用解析
-     *    核心修正：大括號計數時跳過 JSON 字串內容，
-     *    避免路徑模板中的 {param} 被誤算為 JSON 物件括號。
-     *    額外修正：為每個 HTTP 方法各自提取 operationId/summary，
-     *    而不是從整個 pathBlock 取第一個。
-     */
-    private List<ApiOperation> extractOpenAPI3Operations(String jsonContent) {
-        List<ApiOperation> operations = new ArrayList<>();
-
-        try {
-            // 找到所有以 / 開頭的路徑 key
-            Pattern pathPattern = Pattern.compile("\"(/[^\"]+)\"\\s*:\\s*\\{");
-            Matcher pathMatcher = pathPattern.matcher(jsonContent);
-
-            List<String> paths = new ArrayList<>();
-            while (pathMatcher.find()) {
-                String path = pathMatcher.group(1);
-                if (!paths.contains(path)) {
-                    paths.add(path);
-                }
-            }
-
-            // suppressed detail log
-
-            for (String path : paths) {
-                // 找路徑 key 的起始位置
-                int pathKeyStart = jsonContent.indexOf("\"" + path + "\"");
-                if (pathKeyStart == -1) continue;
-
-                // ✅ 關鍵修正：大括號計數時忽略 JSON 字串內部的括號
-                int braceCount = 0;
-                int blockStart = -1;
-                int blockEnd = -1;
-                boolean inString = false;
-                boolean escaped = false;
-
-                for (int i = pathKeyStart; i < jsonContent.length(); i++) {
-                    char c = jsonContent.charAt(i);
-
-                    if (escaped) {
-                        escaped = false;
-                        continue;
-                    }
-                    if (c == '\\' && inString) {
-                        escaped = true;
-                        continue;
-                    }
-                    if (c == '"') {
-                        inString = !inString;
-                        continue;
-                    }
-                    // 字串內部的括號一律跳過，不計入 JSON 結構
-                    if (inString) continue;
-
-                    if (c == '{') {
-                        if (blockStart == -1) blockStart = i;
-                        braceCount++;
-                    } else if (c == '}') {
-                        braceCount--;
-                        if (braceCount == 0 && blockStart != -1) {
-                            blockEnd = i + 1;
-                            break;
-                        }
-                    }
-                }
-
-                if (blockStart == -1 || blockEnd == -1) {
-                    System.out.println("   ⚠️  無法提取路徑區塊: " + path);
-                    continue;
-                }
-
-                String pathBlock = jsonContent.substring(blockStart, blockEnd);
-
-                // 提取 HTTP 方法，並為每個方法分別取其 operationId/summary
-                Pattern methodPattern = Pattern.compile(
-                        "\"(get|post|put|delete|patch|head|options)\"\\s*:\\s*\\{",
-                        Pattern.CASE_INSENSITIVE
-                );
-                Matcher methodMatcher = methodPattern.matcher(pathBlock);
-
-                while (methodMatcher.find()) {
-                    String method = methodMatcher.group(1);
-                    int methodObjStart = methodMatcher.end() - 1; // 指向 {
-
-                    // ✅ 修正：為每個方法各自提取其 JSON 區塊，取正確的 operationId/summary
-                    String methodBlock = extractJsonBlock(pathBlock, methodObjStart);
-                    String operationId = methodBlock != null
-                            ? extractJsonValue(methodBlock, "operationId")
-                            : null;
-                    String summary = methodBlock != null
-                            ? extractJsonValue(methodBlock, "summary")
-                            : null;
-
-                    ApiOperation op = new ApiOperation(method, path, operationId, summary);
-                    operations.add(op);
-
-                    System.out.println(String.format(
-                            "   ✓ %s %s (operationId: %s)",
-                            method.toUpperCase(),
-                            path,
-                            operationId != null ? operationId : "N/A"
-                    ));
-                }
-            }
-
-            // suppressed detail log
-
-        } catch (Exception e) {
-            System.err.println("   ❌ OpenAPI 3.0 解析錯誤: " + e.getMessage());
-            e.printStackTrace();
-        }
-
-        return operations;
-    }
-
-    /**
-     * ✅ 新增：從指定位置提取一個完整的 JSON 物件區塊（含字串感知）
-     */
-    private String extractJsonBlock(String content, int startBrace) {
-        int braceCount = 0;
-        boolean inString = false;
-        boolean escaped = false;
-
-        for (int i = startBrace; i < content.length(); i++) {
-            char c = content.charAt(i);
-
-            if (escaped) { escaped = false; continue; }
-            if (c == '\\' && inString) { escaped = true; continue; }
-            if (c == '"') { inString = !inString; continue; }
-            if (inString) continue;
-
-            if (c == '{') braceCount++;
-            else if (c == '}') {
-                braceCount--;
-                if (braceCount == 0) {
-                    return content.substring(startBrace, i + 1);
-                }
-            }
-        }
-        return null;
-    }
-
-    private List<ApiOperation> extractFromSwaggerYaml(String yamlContent) {
-        List<ApiOperation> operations = new ArrayList<>();
-        try {
-            Pattern pathsPattern = Pattern.compile("paths:\\s*\\n(.*?)(?=\\n\\w+:|$)", Pattern.DOTALL);
-            Matcher pathsMatcher = pathsPattern.matcher(yamlContent);
-            if (pathsMatcher.find()) {
-                String pathsContent = pathsMatcher.group(1);
-                Pattern pathPattern = Pattern.compile("^\\s+(/[^:\\n]+):\\s*\\n((?:^\\s{4,}.*\\n?)*)", Pattern.MULTILINE);
-                Matcher pathMatcher = pathPattern.matcher(pathsContent);
-                while (pathMatcher.find()) {
-                    String path = pathMatcher.group(1);
-                    String pathContent = pathMatcher.group(2);
-                    Pattern methodPattern = Pattern.compile("^\\s+(get|post|put|delete|patch|head|options):\\s*\\n((?:^\\s{6,}.*\\n?)*)",
-                            Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
-                    Matcher methodMatcher = methodPattern.matcher(pathContent);
-                    while (methodMatcher.find()) {
-                        String method = methodMatcher.group(1);
-                        String methodContent = methodMatcher.group(2);
-                        String operationId = extractYamlValue(methodContent, "operationId");
-                        String summary = extractYamlValue(methodContent, "summary");
-                        operations.add(new ApiOperation(method, path, operationId, summary));
-                    }
-                }
-            }
-        } catch (Exception e) {
-            operations.addAll(extractFromGeneric(yamlContent));
+        for (SwaggerSpec.Endpoint ep : spec.endpoints()) {
+            operations.add(new ApiOperation(ep.method, ep.path, ep.operationId, ep.summary));
         }
         return operations;
     }
@@ -493,18 +290,6 @@ public class ApiOperationExtractor {
             }
         }
         return operations;
-    }
-
-    private String extractJsonValue(String content, String key) {
-        Pattern pattern = Pattern.compile("\"" + key + "\"\\s*:\\s*\"([^\"]+)\"");
-        Matcher matcher = pattern.matcher(content);
-        return matcher.find() ? matcher.group(1) : null;
-    }
-
-    private String extractYamlValue(String content, String key) {
-        Pattern pattern = Pattern.compile("^\\s*" + key + ":\\s*(.+)$", Pattern.MULTILINE);
-        Matcher matcher = pattern.matcher(content);
-        return matcher.find() ? matcher.group(1).trim() : null;
     }
 
     private ApiOperation parseOperationFromLabel(String label) {

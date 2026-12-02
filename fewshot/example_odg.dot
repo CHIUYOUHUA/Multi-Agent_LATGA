@@ -1,0 +1,9 @@
+digraph G {
+  1 [ label="GET /records" ];
+  2 [ label="POST /records" ];
+  3 [ label="GET /records/{recordId}" ];
+  4 [ label="DELETE /records/{recordId}" ];
+  5 [ label="GET /status" ];
+  2 -> 3 [ label="recordId" ];
+  2 -> 4 [ label="recordId" ];
+}

@@ -1,5 +1,6 @@
 package Karate;
 
+import Prompts.PromptLibrary;
 import Karate.config.KarateExecutorConfig;
 import Karate.tools.*;
 import FileChooser.MultiFileChooser.FileData;
@@ -23,21 +24,33 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * KarateGeneratorGPT v7.5
+ * KarateGeneratorGPT v7.7
+ *
+ * v7.7 變更（本次）：
+ *   ✅ Stage 2 的 HTTP 驗證改用 Karate 引擎（KarateExecutor EXECUTE）真實發送請求，
+ *      取得每一列的狀態碼與 response，結果轉成 HttpProbeValidator.ProbeReport，
+ *      所以後面的修復流程（fixDynamicErrors 等）完全不需要改。
+ *   ✅ Karate 執行期才會出現的「腳本本身寫錯」（例如 param 字串值沒加單引號 → ReferenceError）
+ *      現在也會交給 LLM 修復。
+ *   ✅ 逾時 / 連線失敗屬於環境問題，不再算成 mismatch，也不會讓修復迴圈空轉。
+ *   ✅ 引擎出錯（相依衝突、解析失敗）時自動退回 HttpProbeValidator，流程不會中斷。
+ *   切換開關：USE_KARATE_ENGINE_FOR_PROBE
+ *
+ * v7.5 原有說明：
  *
  * ════════════════════════════════════════════════════════════════════════════
  * v7.5 變更（本次）：
  *
  *   ✅ 任務 1：4xx 全集補充 409 Conflict
  *      所有 prompt、常數、Fixer 中的 4xx 列表一律補上 409：
- *      [400, 401, 403, 404, 405, 409, 422, 429]
+ *      [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431]
  *      適用：POST 建立重複資源、PUT 版本衝突等業務場景
  *
  *   ✅ 任務 2：自適應測試策略（EP vs 列舉覆蓋）
  *      - EpStrategyDecider 已合併至 SwaggerConstraintAnalyzer（無需新增檔案）
  *      - 分析每個端點的 Swagger 參數約束：
  *          EP_APPLICABLE    → 有 enum/min/max/pattern → 生成正向 + 4xx 負向 Outline
- *          ENUMERATION_ONLY → 無約束的純字串參數 → 只生成正向列舉 Outline，以覆蓋率優先
+ *          ENUMERATION_ONLY → 無約束的純字串參數 → 生成正向 + 4xx 負向 Outline（明顯無效的值）
  *          NO_PARAMS        → 固定路徑無參數 → 一個正向 Scenario
  *      - buildStrategyPrompt() 輸出結構化說明，注入 assertionRules + mainPrompt 之間
  *
@@ -53,19 +66,58 @@ public class KarateGeneratorGPT {
     @Autowired
     ChatModel chatModel;
 
+    /** Agent 用的模型（LangChain4j）。沒有設定時參數 Agent 退回純程式產生參數。 */
+    @Autowired(required = false)
+    dev.langchain4j.model.chat.ChatModel agentChatModel;
+
+    // 消融實驗的開關。三條線的 Agent 各自開關；關掉時那條線的偵錯、修復、驗證改由程式和 LLM 做。
+    // 舊的 latga.agent.param.enabled / latga.agent.repair.enabled 還能用，是新開關沒設定時的預設值。
+
+    /** A 線 ②③④：false = 程式先修，修不了交給 LLM 修，dry-run 驗證。 */
+    @org.springframework.beans.factory.annotation.Value("${latga.agent.a.enabled:${latga.agent.repair.enabled:true}}")
+    boolean agentAEnabled = true;
+
+    /** B 線 ①⑤⑥⑦：false = 參數由程式規則表產生，HTTP 驗證後由程式換成基準值。 */
+    @org.springframework.beans.factory.annotation.Value("${latga.agent.b.enabled:${latga.agent.param.enabled:true}}")
+    boolean agentBEnabled = true;
+
+    /** 合併後 ⑧⑨⑩：false = 程式先修，修不了交給 LLM 修，Karate 重跑驗證。 */
+    @org.springframework.beans.factory.annotation.Value("${latga.agent.merged.enabled:${latga.agent.repair.enabled:true}}")
+    boolean agentMergedEnabled = true;
+
+    /**
+     * 快速檢查版：主要的腳本不合併（BCC + 依賴，一列只差一個值），開啟時另外輸出 _quick.feature，
+     * 只放 ECC 合併過的正向列和找到問題的 Scenario，給部署前快速檢查用。
+     */
+    @org.springframework.beans.factory.annotation.Value("${latga.quickcheck.enabled:false}")
+    boolean quickcheckEnabled = false;
+
+    /** 正向列的組合方式：bcc（預設，一次只換一個值）；pairwise、all 是對照組（all 超過 50 組的端點用 bcc）。 */
+    @org.springframework.beans.factory.annotation.Value("${latga.combination:bcc}")
+    String combination = "bcc";
+
+    /** 參數間的依賴（A=B、A 比 B 大一格）；false = 實驗的「只有 BCC」組。 */
+    @org.springframework.beans.factory.annotation.Value("${latga.dependencies.enabled:true}")
+    boolean dependenciesEnabled = true;
+
+    /** 案例分成重要、中等、次要三個等級（Examples 加 Karate 標籤）；false = 不分級，給實驗比較原本順序用。 */
+    @org.springframework.beans.factory.annotation.Value("${latga.levels.enabled:true}")
+    boolean levelsEnabled = true;
+
+    /** A 線用的 dry-run 執行器：只檢查格式，不發請求。 */
+    private final KarateExecutor dryRunExecutor = new KarateExecutor(KarateExecutor.ExecutorConfig.standardCheck());
+
     private final KarateContentExtractor karateExtractor = new KarateContentExtractor();
     private final KarateFileSaver karateSaver;
     private final FewShotManager fewShotManager;
     private TestCaseVerification verificationService;
     private final ApiOperationExtractor apiOperationExtractor = new ApiOperationExtractor();
     private final KarateScriptFixer scriptFixer = new KarateScriptFixer();
-    private ApiOperationExtractor.ApiAnalysisResult regexAnalysisResult;
 
     private final KarataSyntaxDetector syntaxDetector = new KarataSyntaxDetector();
     private final SwaggerBasedValidator swaggerValidator = new SwaggerBasedValidator();
     private final ScenarioExtractor scenarioExtractor = new ScenarioExtractor();
     private ScenarioLLMFixer scenarioLlmFixer;
-    private VersionManager versionManager;
 
     // ✅ v7.4 新增：輕量動態驗證器
     private final SwaggerResponsesAnalyzer responsesAnalyzer = new SwaggerResponsesAnalyzer();
@@ -77,15 +129,25 @@ public class KarateGeneratorGPT {
 
     // v7.5 新增：對話式驗證器
     private Karate.InteractiveValidator interactiveValidator;
-    private boolean interactiveMode = false;  // 預設關閉
-    private String execSessionId = "";        // 由外部輸入
+    // 外部（ModeRunner）在 execute 前設定，execute 開始時複製進 RunContext
+    private volatile boolean pendingInteractive = false;
+    private volatile String  pendingSessionId   = "";
     /** v3.1：每個 Endpoint 最多問幾個問題（0 = 使用預設 2~3 個） */
-    private int maxQuestionsPerEndpoint = 0;
+    private volatile int     pendingMaxQuestions = 0;
+    /** 最近一次執行的上下文（給 getVersionManager() 用） */
+    private volatile RunContext lastCtx;
+
+    /**
+     * true  = 新流程：B 線（問答 + 參數 Agent）產生參數表，和 A 線骨架分開，最後合併。
+     * false = 舊流程：問答之後讓 LLM 以整份腳本重新生成（保留，方便對照）。
+     */
+    private static final boolean USE_PARAM_TABLE = true;
+    private ParamAgent paramAgent;
 
     @Autowired
     private KarateExecutorConfig executorConfig;
 
-    private static final String PROMPT_DIRECTORY = "prompts";
+    private static final String PROMPT_DIRECTORY = "prompts/karate";
     private static final Pattern VALID_KARATE_LINE = Pattern.compile(
             "^\\s*$"
                     + "|^\\s*Feature:"
@@ -113,20 +175,22 @@ public class KarateGeneratorGPT {
 
     private void initializeVerificationServices() {
         if (this.verificationService == null) {
-            KarateExecutor.ExecutorConfig execConfig = KarateExecutor.ExecutorConfig.defaultConfig()
+            KarateExecutor.ExecutorConfig execConfig = executorConfig != null
+                    ? executorConfig.toExecutorConfig()
+                    : KarateExecutor.ExecutorConfig.defaultConfig()
                     .timeoutSeconds(30).cleanupTempFiles(true).verboseOutput(false);
             this.verificationService = new TestCaseVerification(chatModel, execConfig);
         }
     }
 
-    private void initializeVersionManager() {
-        if (this.versionManager == null)
-            this.versionManager = new VersionManager();
-    }
-
     private void initializeLLMFixer() {
         if (this.scenarioLlmFixer == null)
             this.scenarioLlmFixer = new ScenarioLLMFixer(chatModel);
+    }
+
+    private void initializeParamAgent() {
+        if (this.paramAgent == null)
+            this.paramAgent = new ParamAgent(agentBOn() ? agentChatModel : null);
     }
 
     private void initializeInteractiveValidator() {
@@ -135,15 +199,15 @@ public class KarateGeneratorGPT {
     }
 
     public void enableInteractiveMode(String sessionId) {
-        this.interactiveMode = true;
-        this.execSessionId   = sessionId;
+        this.pendingInteractive = true;
+        this.pendingSessionId   = sessionId;
         initializeInteractiveValidator();
         System.out.println(" [OK] 對話式驗證已開啟 (Session: " + sessionId + ")");
     }
 
     public void disableInteractiveMode() {
-        this.interactiveMode = false;
-        this.execSessionId   = "";
+        this.pendingInteractive = false;
+        this.pendingSessionId   = "";
     }
 
     /**
@@ -152,9 +216,9 @@ public class KarateGeneratorGPT {
      * 端點很多時建議設 1~2 以縮短等待時間。
      */
     public void setMaxQuestionsPerEndpoint(int max) {
-        this.maxQuestionsPerEndpoint = Math.max(0, max);
+        this.pendingMaxQuestions = Math.max(0, max);
         System.out.println(" [OK] 每 Endpoint 最大問題數設為: " +
-                (this.maxQuestionsPerEndpoint == 0 ? "預設(2~3)" : this.maxQuestionsPerEndpoint));
+                (this.pendingMaxQuestions == 0 ? "預設(2~3)" : this.pendingMaxQuestions));
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -162,301 +226,965 @@ public class KarateGeneratorGPT {
     // ════════════════════════════════════════════════════════════════════════
 
     public void execute(String mode, List<FileData> fileDataList) throws Exception {
-        execute(mode, fileDataList, null, "light");
+        execute(mode, fileDataList, null);
     }
 
     public void execute(String mode, List<FileData> fileDataList, String customPrompt) throws Exception {
-        execute(mode, fileDataList, customPrompt, "standard");
-    }
-
-    public void execute(String mode, List<FileData> fileDataList, String customPrompt,
-                        String verificationMode) throws Exception {
         initializeVerificationServices();
-        initializeVersionManager();
         initializeLLMFixer();
-        // Allow reassignment (swagger completeness may replace the list)
-        List<FileData> mutableFileList = new ArrayList<>(fileDataList);
+        initializeParamAgent();
+
+        // 本次執行專用的狀態(不再放在單例欄位上)
+        RunContext ctx = new RunContext(mode, fileDataList, customPrompt,
+                pendingInteractive, pendingSessionId, pendingMaxQuestions);
+        this.lastCtx = ctx;
+        ctx.metrics.put("config", "agentA", agentAOn());
+        ctx.metrics.put("config", "agentB", agentBOn());
+        ctx.metrics.put("config", "agentMerged", agentMergedOn());
+        ctx.metrics.put("config", "quickcheck", quickcheckEnabled);
+        ctx.metrics.put("config", "mode", ctx.mode);
 
         System.out.println("=".repeat(80));
-        System.out.println(" LATGA Karate 測試生成工具 v7.5 - " + mode.toUpperCase() + " 模式"
-                + (interactiveMode ? " [" + execSessionId + "]" : ""));
-        System.out.println(" 驗證模式: " + verificationMode.toUpperCase() +
-                (customPrompt != null && !customPrompt.trim().isEmpty() ? " (含自定義指令)" : ""));
+        System.out.println(" Agent：A 線 " + onOff(agentAOn()) + "、B 線 " + onOff(agentBOn()) + "、合併後 " + onOff(agentMergedOn())
+                + "；快速檢查版 " + onOff(quickcheckEnabled) + (agentChatModel == null ? "（沒有設定 Agent 模型，Agent 全部視為關閉）" : ""));
+        System.out.println(" LATGA Karate 測試生成工具 v7.9 - " + ctx.mode.toUpperCase() + " 模式"
+                + (ctx.interactive ? " [" + ctx.sessionId + "]" : ""));
         System.out.println("=".repeat(80));
 
-        long startTime = System.currentTimeMillis();
-
+        java.util.concurrent.ExecutorService pool = null;
         try {
-            checkExecutionEnvironment();
+            analyze(ctx);                                          // 步驟 1
 
-            System.out.println("\n " + mode.toUpperCase() + " 模式已啟動");
-
-            if (mutableFileList == null || mutableFileList.isEmpty())
-                throw new IllegalArgumentException("未提供任何檔案");
-
-            System.out.println(" 已接收 " + mutableFileList.size() + " 個文件");
-            for (FileData f : mutableFileList)
-                System.out.println("    " + f.getFileName() + " (大小: " + f.getContent().length() + " 字元)");
-
-            processCustomPrompt(customPrompt);
-
-            // 步驟 1：操作分析
-            System.out.println("\n 步驟 1：執行操作數分析...");
-            performOperationAnalysis(mutableFileList, customPrompt);
-
-            // 步驟 2：LLM 生成
-            System.out.println("\n 步驟 2：載入 prompt 並開始 AI 分析...");
-            String initialAiResponse = generateInitialContent(mode, mutableFileList, customPrompt);
-
-            // 步驟 3：暫存 v1.0
-            System.out.println("\n 步驟 3：暫存 v1.0（LLM 原始輸出）");
-            versionManager.setFeatureNameFromContent(initialAiResponse);
-            versionManager.saveVersion("v1.0", initialAiResponse, "LLM 原始輸出");
-
-            // 【第一階段】靜態語法驗證和修復
-            System.out.println("\n" + "═".repeat(80));
-            System.out.println("【第一階段】靜態語法驗證和修復");
-            System.out.println("═".repeat(80));
-
-            String phase1Content = performStage1Validation(
-                    initialAiResponse, mutableFileList, customPrompt, verificationMode);
-
-            String verifiedContent = phase1Content;
-            if (verificationMode.equalsIgnoreCase("comprehensive") ||
-                    verificationMode.equalsIgnoreCase("standard") ||
-                    verificationMode.equalsIgnoreCase("quick")) {
-                System.out.println("\n 原有 " + verificationMode.toUpperCase() + " 模式驗證（可選）");
-                verifiedContent = processContentWithVerification(
-                        mutableFileList, phase1Content, customPrompt, verificationMode);
+            String withParams;
+            if (USE_PARAM_TABLE) {
+                pool = newLinePool();
+                withParams = runAB(ctx, pool);                      // A、B 同時跑，最後合併
+            } else {
+                String skeleton = buildSkeleton(ctx);
+                withParams = legacyQaRegen(ctx, skeleton);          // 舊流程（保留）
             }
+            String finalContent = runAndRepair(ctx, withParams);   // Stage 2
+            // 精簡在 B 線（BCC + 依賴），這裡不再合併；快速檢查版在存檔後另外輸出
+            KarateCoverageReporter.CoverageReport report = save(ctx, finalContent);
+            ctx.metrics.put("config", "totalMillis", System.currentTimeMillis() - ctx.startTime);
+            ctx.metrics.saveTo(Paths.get("output", "metrics"), ctx.runId);
+            System.out.println("\n 實驗指標已存到 output/metrics/" + ctx.runId + ".json");
 
-            // ══════════════════════════════════════════════════════════════
-            // Stage 1.5: Global Q&A (one session, ask once, get EP rules)
-            // ══════════════════════════════════════════════════════════════
-            if (interactiveMode && interactiveValidator != null) {
-                System.out.println("\n" + "-".repeat(80));
-                System.out.println("[STAGE 1.5] Global Q&A -> Equivalence Partitioning Rules");
-                System.out.println("-".repeat(80));
-
-                String enrichedPrompt = interactiveValidator.runGlobalQaSession(
-                        verifiedContent, mutableFileList, execSessionId, 300,
-                        maxQuestionsPerEndpoint);
-
-                if (enrichedPrompt != null && !enrichedPrompt.isEmpty()) {
-                    System.out.println("[STAGE 1.5] User rules received - regenerating scripts");
-
-                    // Fetch real valid values from any list API the user mentioned
-                    String serverBaseUrl = extractServerUrlFromSwagger(mutableFileList);
-                    String realValuesInjection = fetchApiValues(enrichedPrompt, serverBaseUrl);
-                    if (!realValuesInjection.isEmpty())
-                        System.out.println("[STAGE 1.5] Real API values injected into prompt");
-
-                    String mergedPromptForRegen = (customPrompt != null && !customPrompt.trim().isEmpty()
-                            ? customPrompt + "\n\n" : "")
-                            + enrichedPrompt
-                            + realValuesInjection
-                            + buildEquivalencePartitioningInstruction();
-
-                    String regeneratedContent = regenerateWithEquivalencePartitioning(
-                            verifiedContent, mutableFileList, mergedPromptForRegen);
-
-                    if (regeneratedContent != null && !regeneratedContent.isEmpty()
-                            && regeneratedContent.contains("Scenario")) {
-                        System.out.println("[STAGE 1.5] Regeneration OK: " + regeneratedContent.length() + " chars");
-
-                        // ── ★ 覆蓋率重新驗證（Stage 1.5 後）────────────────────────
-                        // 確保 regeneratedContent 覆蓋所有 Swagger 端點
-                        // 若有遺失，從 verifiedContent（v1.1）補回
-                        String swaggerForCheck = extractSwaggerContent(mutableFileList, true);
-                        List<String> requiredEps = extractEndpointListFromSwagger(swaggerForCheck);
-                        if (!requiredEps.isEmpty()) {
-                            List<String> missingAfterRegen =
-                                    checkMissingEndpoints(regeneratedContent, requiredEps);
-                            if (!missingAfterRegen.isEmpty()) {
-                                System.out.printf("[STAGE 1.5] ⚠ 端點覆蓋率驗證：遺失 %d 個端點，從 v1.1 補回%n",
-                                        missingAfterRegen.size());
-                                missingAfterRegen.forEach(ep ->
-                                        System.out.println("[STAGE 1.5]   - 遺失: " + ep));
-                                regeneratedContent = mergeBackMissingEndpoints(
-                                        regeneratedContent, verifiedContent, missingAfterRegen);
-                                System.out.println("[STAGE 1.5] 補回完成，新長度: "
-                                        + regeneratedContent.length() + " chars");
-                            } else {
-                                System.out.printf("[STAGE 1.5] ✅ 端點覆蓋率驗證通過：%d/%d 端點均已覆蓋%n",
-                                        requiredEps.size(), requiredEps.size());
-                            }
-                        }
-                        // ─────────────────────────────────────────────────────────────
-                        regeneratedContent = quoteParamPlaceholders(regeneratedContent);
-                        regeneratedContent = fixClientInputAssertions(regeneratedContent);
-                        regeneratedContent = fixNameAssertionMismatch(regeneratedContent);
-                        regeneratedContent = fixYearColumnFormat(regeneratedContent);
-                        regeneratedContent = removeNonExistentEndpointScenarios(
-                                regeneratedContent, extractSwaggerContent(mutableFileList, true));
-                        regeneratedContent = cleanExamplesValues(regeneratedContent);
-                        regeneratedContent = deduplicateAndValidateScenarios(regeneratedContent);
-                        versionManager.saveVersion("v1.5", regeneratedContent, "Global Q&A regen");
-                        verifiedContent = regeneratedContent;
-
-                        KarateScriptFixer.FixResult regenFix = scriptFixer.fixKarateScript(verifiedContent);
-                        if (regenFix.isSuccess() && regenFix.getFixCount() > 0) {
-                            verifiedContent = regenFix.getFixedContent();
-                            System.out.println("[STAGE 1.5] Fixer cleaned " + regenFix.getFixCount() + " item(s)");
-                        }
-                        verifiedContent = injectBackgroundIfMissing(verifiedContent, mutableFileList);
-                        verifiedContent = ensureScenarioNumbers(verifiedContent);
-                        String preStage2 = splitMixedStatusAssertions(verifiedContent);
-                        if (!preStage2.equals(verifiedContent)) {
-                            System.out.println("[STAGE 1.5] Mixed assertions corrected before Stage 2");
-                            verifiedContent = preStage2;
-                        }
-                    } else {
-                        System.out.println("[STAGE 1.5] Regeneration failed - retaining Stage 1 output");
-                    }
-                    customPrompt = mergedPromptForRegen;
-                } else {
-                    System.out.println("[STAGE 1.5] No user rules received - skipping regen");
-                }
-            }
-
-            // 【第二階段】輕量動態驗證（Swagger responses 推論 + HttpClient 探測）
-            System.out.println("\n" + "═".repeat(80));
-            System.out.println("【第二階段】輕量動態驗證");
-            System.out.println("═".repeat(80));
-
-            String swaggerContent = extractSwaggerContent(mutableFileList, true);
-            String finalContent = performStage2Validation(
-                    verifiedContent, swaggerContent, customPrompt);
-
-            // 步驟 11：暫存 v2.0
-            System.out.println("\n 步驟 11：暫存 v2.0（最終版）");
-            versionManager.saveVersion("v2.0", finalContent, "最終版本");
-
-            // 步驟 12：保存
-            System.out.println("\n 步驟 12：保存測試檔案到本地...");
-            saveContentWithMetadata(finalContent, mutableFileList, customPrompt, verificationMode);
-
-            // 步驟 13：驗證生成結果
-            System.out.println("\n 步驟 13：驗證生成結果...");
-            verifyGeneratedFiles();
-
-            // 步驟 14：端點覆蓋率分析
-            KarateCoverageReporter.CoverageReport coverageReport = null;
-            try {
-                // 直接使用已取得的 swaggerContent，不再重複 extract（避免 mutableFileList 被修改後取到空值）
-                if (swaggerContent != null && !swaggerContent.isEmpty()) {
-                    // 讀取實際寫到磁碟的最終 .feature 檔案內容進行覆蓋率分析
-                    String actualSavedScript = readLatestKarateOutput();
-                    String scriptForCoverage = (actualSavedScript != null && !actualSavedScript.isEmpty())
-                            ? actualSavedScript : finalContent;
-                    coverageReport = coverageReporter.analyzeAndPrint(scriptForCoverage, swaggerContent);
-                } else {
-                    System.out.println("\n 步驟 14：跳過覆蓋率分析（未提供 Swagger 規格）");
-                }
-            } catch (Exception coverageEx) {
-                System.out.println("\n 步驟 14：覆蓋率分析發生例外 - " + coverageEx.getMessage());
-            }
-
-            versionManager.printVersionHistory();
-
-            long totalTime = System.currentTimeMillis() - startTime;
-            displayCompletionSummary(totalTime, customPrompt, verificationMode, coverageReport);
-
+            ctx.versions.printVersionHistory();
+            displayCompletionSummary(System.currentTimeMillis() - ctx.startTime,
+                    ctx.customPrompt, report);
         } catch (Exception e) {
-            handleExecutionError(e, System.currentTimeMillis() - startTime);
+            handleExecutionError(e, System.currentTimeMillis() - ctx.startTime);
             throw e;
         } finally {
+            if (pool != null) pool.shutdownNow();   // A 線失敗時，還在等問答的 B 線會被中斷
             System.out.println("=".repeat(80));
         }
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // A、B 並行
+    // ════════════════════════════════════════════════════════════════════════
+
+    private static final int MIN_B_LINE_TIMEOUT_SEC = 1500;
+    private static final int QA_MAX_SEC = 300;
+    /** 階段的上限只在兩個工作之間檢查，進行中的工作會超過一點 */
+    private static final int B_LINE_MARGIN_SEC = 180;
+
+    /** B 線的總等待上限：問答 + 參數 Agent + HTTP 驗證各自的上限加起來，不能比它們還短，否則端點多的 API 會整份參數表都沒有。 */
+    static int bLineTimeoutSeconds(int endpoints, boolean interactive) {
+        long needed = (interactive ? QA_MAX_SEC : 0) + ParamAgent.budgetMs(endpoints) / 1000
+                + ParamHttpVerifier.MAX_TIME_BUDGET_MS / 1000 + B_LINE_MARGIN_SEC;
+        return Math.toIntExact(Math.max(MIN_B_LINE_TIMEOUT_SEC, needed));
+    }
+    private static final int MIN_PROBE_SECONDS = 90;
+    /** 不符的列印幾筆當例子，其他只算數量 */
+    private static final int MAX_MISMATCH_EXAMPLES = 3;
+    private static final int DEFAULT_MAX_PROBE_SECONDS = 1800;
+
+    private java.util.concurrent.ExecutorService newLinePool() {
+        java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+        return java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+            Thread t = new Thread(r, "LATGA-line-" + n.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /** 在池子的執行緒上沿用呼叫端的 context classloader（Spring / Karate 載入資源會用到） */
+    private <T> T runLine(ClassLoader cl, String name,
+                          java.util.concurrent.Callable<T> task) {
+        Thread t = Thread.currentThread();
+        ClassLoader old = t.getContextClassLoader();
+        if (cl != null) t.setContextClassLoader(cl);
+        try {
+            return task.call();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new java.util.concurrent.CompletionException(e);
+        } finally {
+            t.setContextClassLoader(old);
+        }
+    }
+
+    private static Throwable unwrap(Throwable e) {
+        while ((e instanceof java.util.concurrent.ExecutionException
+                || e instanceof java.util.concurrent.CompletionException) && e.getCause() != null)
+            e = e.getCause();
+        return e;
+    }
+
+    /**
+     * A 線（骨架）與 B 線（參數表）同時執行，都完成後合併。
+     *  - A 失敗：整個執行失敗（沒有骨架就沒有東西可合併）。
+     *  - B 失敗或逾時：不中斷，參數表視為空，骨架原樣往下走，並標示「參數需要人工補」。
+     *  - 兩線互不傳訊息；B 線只寫 ctx.paramPrompt，A、B 都結束之後才套用到 ctx.customPrompt。
+     */
+    private boolean agentAOn() {
+        return agentAEnabled && agentChatModel != null;
+    }
+
+    private boolean agentBOn() {
+        return agentBEnabled && agentChatModel != null;
+    }
+
+    private boolean agentMergedOn() {
+        return agentMergedEnabled && agentChatModel != null;
+    }
+
+    private static String onOff(boolean on) {
+        return on ? "開" : "關";
+    }
+
+    private Karate.agent.RepairLoop repairLoop(SwaggerSpec spec) {
+        return new Karate.agent.RepairLoop(new Karate.agent.ErrorJudgeAgent(agentChatModel, spec),
+                new Karate.agent.RepairAgent(agentChatModel, spec), new Karate.agent.VerifyAgent(agentChatModel));
+    }
+
+    private static List<String> verdictTexts(List<Karate.agent.Verdict> verdicts) {
+        return verdicts.stream().map(v -> v.failureKey() + "：" + v.category() + "（" + v.decidedBy() + "）" + v.reason()).toList();
+    }
+
+    private void warnIfAuthMissing(RunContext ctx) {
+        String swagger = extractSwaggerContent(ctx.files, true);
+        if (swagger == null || swagger.isEmpty()) return;
+        SwaggerSpec spec = SwaggerSpec.parse(swagger);
+        ctx.metrics.put("config", "authRequired", !spec.authSchemes().isEmpty());
+        ctx.metrics.put("config", "authKeyProvided", ApiAuth.key() != null);
+        List<String> dropped = spec.droppedEnumValues();
+        if (!dropped.isEmpty()) {
+            ctx.metrics.put("config", "droppedEnumValues", dropped.size());
+            System.out.println(" ⚠ Swagger 有 " + dropped.size() + " 個 enum 值和欄位自己的約束矛盾，已忽略（例如 "
+                    + LogRouter.shorten(dropped.get(0), 60) + "）");
+        }
+        if (ApiAuth.blocked(spec)) {
+            System.out.println(" ⚠ 這個 API 要認證（" + String.join(", ", ApiAuth.schemeNames(spec)) + "），但沒有設定 "
+                    + ApiAuth.ENV_NAME + "：參數無法驗證，負向列會因為 401 假通過，真實測試也只跑部分列");
+        }
+    }
+
+    private String runAB(RunContext ctx, java.util.concurrent.ExecutorService pool) throws Exception {
+        ClassLoader cl = Thread.currentThread().getContextClassLoader();
+        long t0 = System.currentTimeMillis();
+        warnIfAuthMissing(ctx);
+        System.out.println("\n [並行] A 線（骨架）與 B 線（參數）同時開始");
+
+        java.util.concurrent.CompletableFuture<String> aFuture =
+                java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> runLine(cl, "A", () -> buildSkeleton(ctx)), pool);
+        java.util.concurrent.CompletableFuture<ParamTable> bFuture =
+                java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> {
+                            LogRouter.bufferCurrentThread();      // A 線結束後才印，兩條線不交錯
+                            return runLine(cl, "B", () -> buildParams(ctx));
+                        }, pool);
+
+        // A：必要
+        String skeleton;
+        try {
+            skeleton = aFuture.get();
+        } catch (java.util.concurrent.ExecutionException e) {
+            LogRouter.releaseBuffers();
+            bFuture.cancel(true);
+            Throwable cause = unwrap(e);
+            System.out.println(" [A] 失敗：" + cause);
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw e;
+        }
+        long aDone = System.currentTimeMillis() - t0;
+        System.out.println("\n [A] 骨架完成（" + aDone + " ms）" + (bFuture.isDone() ? "" : "，等待 B 線…"));
+        LogRouter.releaseBuffers();
+
+        // B：失敗就退化成空表
+        ParamTable table = new ParamTable();
+        String swaggerForTimeout = extractSwaggerContent(ctx.files, true);
+        int bTimeout = Integer.getInteger("latga.b.timeoutSeconds", bLineTimeoutSeconds(
+                swaggerForTimeout.isEmpty() ? 0 : SwaggerSpec.parse(swaggerForTimeout).endpoints().size(), ctx.interactive));
+        try {
+            table = bFuture.get(bTimeout, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            // CompletableFuture.cancel 不會中斷執行緒；要關掉池子，B 線才不會在 Stage 2 時繼續呼叫 LLM
+            pool.shutdownNow();
+            ctx.metrics.put("bLine", "timedOut", true);
+            // 驗證只讀這份表、結果寫到另一份，所以這裡可以直接用
+            if (ctx.generatedParams != null) table = ctx.generatedParams;
+            System.out.println(" [B] 逾時（" + bTimeout + " 秒）→ 改用還沒驗證完的 " + table.size() + " 列，交給後面的真實測試判斷");
+        } catch (java.util.concurrent.ExecutionException e) {
+            System.out.println(" [B] 失敗：" + unwrap(e) + " → 參數表視為空，參數需要人工補");
+        }
+        System.out.println(" [並行] 兩線都結束，總共 " + (System.currentTimeMillis() - t0) + " ms（A 線 " + aDone + " ms）");
+
+        // 兩線都結束了，才把 B 線的 prompt 套用到後面的修復階段
+        if (ctx.paramPrompt != null) ctx.customPrompt = ctx.paramPrompt;
+
+        return merge(ctx, skeleton, table);
+    }
+
+    // ── 步驟 1：環境檢查、輸入檢查、操作分析 ─────────────────────────────
+    private void analyze(RunContext ctx) {
+        checkExecutionEnvironment();
+
+        System.out.println("\n " + ctx.mode.toUpperCase() + " 模式已啟動");
+
+        if (ctx.files.isEmpty())
+            throw new IllegalArgumentException("未提供任何檔案");
+
+        System.out.println(" 已接收 " + ctx.files.size() + " 個文件");
+        for (FileData f : ctx.files)
+            System.out.println("    " + f.getFileName() + " (大小: " + f.getContent().length() + " 字元)");
+
+        processCustomPrompt(ctx.customPrompt);
+
+        performOperationAnalysis(ctx, ctx.files, ctx.customPrompt);
+    }
+
+    // ── 步驟 2~7：LLM 生成骨架 + 第一階段靜態驗證修復（之後的 A 線）──────
+    private String buildSkeleton(RunContext ctx) throws Exception {
+        System.out.println("\n[STEP 2] [A] Generate skeleton with LLM");
+        String initialAiResponse = generateInitialContent(ctx, ctx.mode, ctx.files, ctx.customPrompt);
+
+        System.out.println("\n[STEP 3] [A] Save v1.0 (raw LLM output)");
+        ctx.versions.setFeatureNameFromContent(initialAiResponse);
+        ctx.versions.saveVersion("v1.0", initialAiResponse, "LLM 原始輸出");
+
+        System.out.println("\n" + "═".repeat(80));
+        System.out.println("【第一階段】靜態語法驗證和修復");
+        System.out.println("═".repeat(80));
+
+        String phase1Content = performStage1Validation(
+                ctx, initialAiResponse, ctx.files, ctx.customPrompt);
+
+        String verifiedContent = phase1Content;
+
+        // A 線出口的確定性修復：有 Examples 卻寫成 `Scenario:` 的，改成 `Scenario Outline:`
+        // （否則 Karate 會整份解析失敗，合併也找不到 Outline）
+        FeatureNormalizer.Result norm = FeatureNormalizer.promoteScenariosWithExamples(verifiedContent);
+        if (norm.promoted > 0) {
+            System.out.println("\n [A] 修正 " + norm.promoted + " 個「有 Examples 卻寫成 Scenario:」的區塊 → Scenario Outline:");
+            norm.names.forEach(n -> System.out.println("     • " + n));
+            verifiedContent = norm.content;
+        }
+        return verifiedContent;
+    }
+
+    // ── 舊流程 Stage 1.5：全域問答 + 讓 LLM 以整份腳本重生（USE_PARAM_TABLE=false 時使用）──
+    private String legacyQaRegen(RunContext ctx, String skeleton) throws Exception {
+        String verifiedContent = skeleton;
+        if (ctx.interactive && interactiveValidator != null) {
+            System.out.println("\n" + "-".repeat(80));
+            System.out.println("[STAGE 1.5] Global Q&A -> Equivalence Partitioning Rules");
+            System.out.println("-".repeat(80));
+
+            String enrichedPrompt = interactiveValidator.runGlobalQaSession(
+                    verifiedContent, ctx.files, ctx.sessionId, 300,
+                    ctx.maxQuestions);
+
+            if (enrichedPrompt != null && !enrichedPrompt.isEmpty()) {
+                System.out.println("[STAGE 1.5] User rules received - regenerating scripts");
+
+                // Fetch real valid values from any list API the user mentioned
+                String serverBaseUrl = extractServerUrlFromSwagger(ctx.files);
+                String realValuesInjection = fetchApiValues(enrichedPrompt, serverBaseUrl);
+                if (!realValuesInjection.isEmpty())
+                    System.out.println("[STAGE 1.5] Real API values injected into prompt");
+
+                String mergedPromptForRegen = (ctx.customPrompt != null && !ctx.customPrompt.trim().isEmpty()
+                        ? ctx.customPrompt + "\n\n" : "")
+                        + enrichedPrompt
+                        + realValuesInjection
+                        + buildEquivalencePartitioningInstruction();
+
+                String regeneratedContent = regenerateWithEquivalencePartitioning(ctx,
+                        verifiedContent, ctx.files, mergedPromptForRegen);
+
+                if (regeneratedContent != null && !regeneratedContent.isEmpty()
+                        && regeneratedContent.contains("Scenario")) {
+                    System.out.println("[STAGE 1.5] Regeneration OK: " + regeneratedContent.length() + " chars");
+
+                    // ── ★ 覆蓋率重新驗證（Stage 1.5 後）────────────────────────
+                    // 確保 regeneratedContent 覆蓋所有 Swagger 端點
+                    // 若有遺失，從 verifiedContent（v1.1）補回
+                    String swaggerForCheck = extractSwaggerContent(ctx.files, true);
+                    List<String> requiredEps = extractEndpointListFromSwagger(ctx, swaggerForCheck);
+                    if (!requiredEps.isEmpty()) {
+                        List<String> missingAfterRegen =
+                                checkMissingEndpoints(regeneratedContent, requiredEps);
+                        if (!missingAfterRegen.isEmpty()) {
+                            System.out.printf("[STAGE 1.5] ⚠ 端點覆蓋率驗證：遺失 %d 個端點，從 v1.1 補回%n",
+                                    missingAfterRegen.size());
+                            missingAfterRegen.forEach(ep ->
+                                    System.out.println("[STAGE 1.5]   - 遺失: " + ep));
+                            regeneratedContent = mergeBackMissingEndpoints(
+                                    regeneratedContent, verifiedContent, missingAfterRegen);
+                            System.out.println("[STAGE 1.5] 補回完成，新長度: "
+                                    + regeneratedContent.length() + " chars");
+                        } else {
+                            System.out.printf("[STAGE 1.5] ✅ 端點覆蓋率驗證通過：%d/%d 端點均已覆蓋%n",
+                                    requiredEps.size(), requiredEps.size());
+                        }
+                    }
+                    // ─────────────────────────────────────────────────────────────
+                    regeneratedContent = quoteParamPlaceholders(regeneratedContent);
+                    regeneratedContent = fixClientInputAssertions(regeneratedContent);
+                    regeneratedContent = fixNameAssertionMismatch(regeneratedContent);
+                    regeneratedContent = removeNonExistentEndpointScenarios(
+                            regeneratedContent, extractSwaggerContent(ctx.files, true));
+                    regeneratedContent = ScenarioCleaner.cleanExamplesValues(regeneratedContent, true);
+                    regeneratedContent = ScenarioCleaner.deduplicateAndValidateScenarios(regeneratedContent, true);
+                    ctx.versions.saveVersion("v1.5", regeneratedContent, "Global Q&A regen");
+                    verifiedContent = regeneratedContent;
+
+                    KarateScriptFixer.FixResult regenFix = scriptFixer.fixKarateScript(verifiedContent);
+                    if (regenFix.isSuccess() && regenFix.getFixCount() > 0) {
+                        verifiedContent = regenFix.getFixedContent();
+                        System.out.println("[STAGE 1.5] Fixer cleaned " + regenFix.getFixCount() + " item(s)");
+                    }
+                    verifiedContent = injectBackgroundIfMissing(verifiedContent, ctx.files);
+                    verifiedContent = ensureScenarioNumbers(verifiedContent);
+                    String preStage2 = ScenarioCleaner.splitMixedStatusAssertions(verifiedContent);
+                    if (!preStage2.equals(verifiedContent)) {
+                        System.out.println("[STAGE 1.5] Mixed assertions corrected before Stage 2");
+                        verifiedContent = preStage2;
+                    }
+                } else {
+                    System.out.println("[STAGE 1.5] Regeneration failed - retaining Stage 1 output");
+                }
+                ctx.customPrompt = mergedPromptForRegen;
+            } else {
+                System.out.println("[STAGE 1.5] No user rules received - skipping regen");
+            }
+        }
+        return verifiedContent;
+    }
+
+    // ── B 線：問答 → 等價劃分 → 參數表（完全不依賴 A 線的腳本）──────────────
+    private ParamTable buildParams(RunContext ctx) throws Exception {
+        System.out.println("\n" + "═".repeat(80));
+        System.out.println("[STEP 7] [B] Generate parameter table (independent of line A script)");
+        System.out.println("═".repeat(80));
+
+        String swaggerContent = extractSwaggerContent(ctx.files, true);
+        String customBefore = ctx.customPrompt;
+
+        // B3 問答（選用）：只依 Swagger 出題，答案只是參數 Agent 的參考資料
+        String userRules = "";
+        String realValues = "";
+        if (ctx.interactive && interactiveValidator != null) {
+            String enriched = interactiveValidator.runGlobalQaSession(
+                    "", ctx.files, ctx.sessionId, 300, ctx.maxQuestions);
+
+            if (enriched != null && !enriched.isEmpty()) {
+                System.out.println("[B] User rules received");
+                userRules = enriched;
+                String serverBaseUrl = extractServerUrlFromSwagger(ctx.files);
+                realValues = fetchApiValues(enriched, serverBaseUrl);
+                if (realValues == null) realValues = "";
+                if (!realValues.isEmpty())
+                    System.out.println("[B] Real API values fetched");
+
+                // 後面的修復階段也要知道使用者的規則（和舊流程一樣）。
+                // 不能直接改 ctx.customPrompt：A 線同時在讀它，等兩線都結束再套用（見 runAB）。
+                ctx.paramPrompt = (customBefore != null && !customBefore.trim().isEmpty()
+                        ? customBefore + "\n\n" : "")
+                        + enriched + realValues + buildEquivalencePartitioningInstruction();
+            } else {
+                System.out.println("[B] No user rules received - Agent1 uses Swagger constraints only");
+            }
+        }
+
+        // B4 等價劃分：每個有參數的端點產生 POSITIVE / NEG_4XX（/ NEG_5XX）參數列
+        Map<String, SwaggerConstraintAnalyzer.EndpointStrategy> strategies = new LinkedHashMap<>();
+        try {
+            strategies = swaggerConstraintAnalyzer.decideStrategies(swaggerContent);
+        } catch (Exception e) {
+            System.err.println("[B] 端點策略分析失敗: " + e.getMessage());
+        }
+        OperationGraph graph = OperationGraph.fromFiles(ctx.files);
+        ctx.metrics.put("bLine", "odgEdges", graph.edgeCount());
+        if (!graph.isEmpty()) System.out.println("  [Agent1] 讀到 ODG：" + graph.edgeCount() + " 條相依，Agent 可以查詢");
+        ParamTable table = paramAgent.generate(swaggerContent, strategies, userRules, realValues, customBefore, graph);
+        ctx.metrics.put("bLine", "rowsFromGeneration", table.size());
+        ctx.generatedParams = table;
+        return verifyParamsByHttp(ctx, swaggerContent, table);
+    }
+
+    /** B5~B8：參數列用 HTTP 真的送出去，比對、修復、再驗證。 */
+    private ParamTable verifyParamsByHttp(RunContext ctx, String swaggerContent, ParamTable table) {
+        if (table.isEmpty() && table.declared().isEmpty()) return table;
+        System.out.println("\n[STEP 8] [B] Verify parameters over HTTP");
+        SwaggerSpec spec = SwaggerSpec.parse(swaggerContent);
+        ParamHttpVerifier verifier = new ParamHttpVerifier(spec, spec.serverUrl());
+        Karate.agent.ParamRepairStage stage = agentBOn() ? new Karate.agent.ParamRepairStage(spec, verifier, agentChatModel) : null;
+        if (stage != null) verifier.setBaseRepair(stage::repairBase);
+        Combinations.Mode mode = Combinations.Mode.BCC;
+        try {
+            mode = Combinations.Mode.valueOf(combination.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            System.out.println("  [B] latga.combination=" + combination + " 不認得，用 bcc");
+        }
+        verifier.setCombination(mode);
+        verifier.setDependenciesEnabled(dependenciesEnabled);
+        ctx.metrics.put("config", "combination", mode.name());
+        ctx.metrics.put("config", "dependencies", dependenciesEnabled);
+        // 參數依賴的第 ③ 種線索：Agent 提出、程式檢查（①說明文字、②命名規則在驗證器裡由程式找）
+        if (agentBOn() && dependenciesEnabled) {
+            try {
+                Karate.agent.DependencyAgent.Result deps = new Karate.agent.DependencyAgent(agentChatModel).propose(spec);
+                verifier.setAgentDependencies(deps.accepted());
+                ctx.metrics.put("bLine", "agentDependencyEndpointsAsked", deps.asked());
+                ctx.metrics.put("bLine", "agentDependenciesRejected", deps.rejected());
+                System.out.printf("  [B] Agent 提出的參數依賴：問了 %d 個端點，收下 %d 組，沒收 %d 組%n",
+                        deps.asked(), deps.accepted().size(), deps.rejected().size());
+            } catch (Exception e) {
+                System.out.println("  [B] Agent 提出參數依賴失敗，只用說明文字和命名規則：" + e.getMessage());
+            }
+        }
+        ParamHttpVerifier.Report report = verifier.verify(table);
+
+        if (stage != null) {
+            Karate.agent.ParamRepairStage.Result result = stage.run(report);
+            System.out.printf("  [B] 偵錯、修復、驗證：判斷 %d 組，需人工 %d 組%n", result.verdicts().size(), result.needHuman().size());
+            ctx.metrics.put("bLine", "agentVerdicts", result.verdicts());
+            ctx.metrics.put("bLine", "agentRepairLog", result.repaired());
+            ctx.metrics.put("bLine", "agentNeedHuman", result.needHuman());
+            ctx.paramVerdicts = result.known();
+        }
+
+        System.out.printf("  [B] 送出 %d 個請求：符合預期 %d 列、改成基準值 %d 列、資源不存在 %d 列、沒驗證 %d 列%n",
+                report.sent, report.confirmed, report.rewritten, report.reclassified, report.unverified);
+        System.out.printf("  [B] 找到的問題：API 錯誤（5xx）%d 個、違反 Swagger 卻被接受 %d 個、合法卻被拒絕 %d 個、Swagger 沒寫待判斷 %d 個%n",
+                report.apiBugs.size(), report.apiSuspects.size(), report.specMismatches.size(), report.needsJudgement.size());
+        if (LogRouter.VERBOSE) {
+            report.apiBugs.forEach(n -> System.out.println("    - API 錯誤: " + n));
+            report.apiSuspects.forEach(n -> System.out.println("    - 違反 Swagger 卻被接受: " + n));
+            report.specMismatches.forEach(n -> System.out.println("    - 合法卻被拒絕: " + n));
+            report.needsJudgement.forEach(n -> System.out.println("    - 待判斷: " + n));
+            report.dataState.forEach(n -> System.out.println("    - 資料狀態: " + n));
+        }
+        ctx.metrics.put("bLine", "specMismatches", report.specMismatches);
+        ctx.metrics.put("bLine", "needsJudgement", report.needsJudgement);
+        ctx.metrics.put("bLine", "dataState", report.dataState);
+        System.out.printf("  [B] 待判斷（只要求不回 5xx）%d 個、資料狀態（Swagger 有宣告的 409）%d 個%n", report.needsJudgement.size(), report.dataState.size());
+        LogRouter.printGrouped("  [B] 沒有解決：", report.unresolved);
+        if (!table.declared().isEmpty()) {
+            System.out.printf("  [B] Agent 提出的參數：確認 %d 個、沒有證據 %d 個%n", report.paramsConfirmed.size(), report.paramsUnconfirmed.size());
+            report.paramsConfirmed.forEach(n -> System.out.println("    - 確認 " + n));
+            report.paramsUnconfirmed.forEach(n -> System.out.println("    - 未確認 " + n));
+        }
+        ctx.confirmedParams = report.table.confirmed();
+        ctx.paramBases = report.bases;
+        ctx.verifiedParams = report.table;
+        ctx.metrics.put("bLine", "dependencies", report.dependencies);
+        ctx.metrics.put("bLine", "dependencyCandidates", report.dependencyCandidates);
+        ctx.dependencyChecks = report.dependencies;
+        if (!report.dependencies.isEmpty()) {
+            System.out.printf("  [B] 參數間的依賴 %d 組%n", report.dependencies.size());
+            report.dependencies.forEach(d -> System.out.println("    - " + d.get("endpoint") + " " + d.get("rule")
+                    + "（" + d.get("source") + "）：" + d.get("status")));
+        }
+        ctx.metrics.put("bLine", "agentParamsDeclared", table.declared().size());
+        ctx.metrics.put("bLine", "agentParamsConfirmed", report.paramsConfirmed);
+        ctx.metrics.put("bLine", "agentParamsUnconfirmed", report.paramsUnconfirmed);
+
+        ctx.metrics.put("bLine", "httpSkipped", report.skipped);
+        ctx.metrics.put("bLine", "requestsSent", report.sent);
+        ctx.metrics.put("bLine", "rowsConfirmed", report.confirmed);
+        ctx.metrics.put("bLine", "rowsRewritten", report.rewritten);
+        ctx.metrics.put("bLine", "rowsNotFound", report.reclassified);
+        ctx.metrics.put("bLine", "rowsUnverified", report.unverified);
+        ctx.metrics.put("bLine", "duplicateRowsRemoved", report.duplicateRows);
+        ctx.metrics.put("bLine", "finalRows", report.table.size());
+        ctx.metrics.put("bLine", "apiSuspects", report.apiSuspects);
+        ctx.metrics.put("bLine", "apiBugs", report.apiBugs);
+        ctx.metrics.put("bLine", "unresolved", report.unresolved);
+        return report.table;
+    }
+
+    // ── 步驟 9：合併（骨架 + 參數表）──────────────────────────────────────
+    private String merge(RunContext ctx, String skeleton, ParamTable table) {
+        System.out.println("\n" + "═".repeat(80));
+        System.out.println("[STEP 9] Merge parameter table into skeleton");
+        System.out.println("═".repeat(80));
+
+        if (table == null) table = new ParamTable();
+        if (table.isEmpty()) System.out.println("[MERGE] 參數表是空的 → 骨架的值不變（參數需要人工補），認證和資料清理照常套用");
+
+        // 合併器靠斷言判斷 Outline 是正向 / 4xx / 5xx，所以「依名稱修正斷言」一定要在合併之前做完：
+        // 合併之後才翻轉，填進去的 POSITIVE 列就會配上 4xx 斷言。
+        String normalizedSkeleton = ScenarioCleaner.splitMixedStatusAssertions(skeleton);
+        normalizedSkeleton = fixClientInputAssertions(normalizedSkeleton);
+        normalizedSkeleton = fixNameAssertionMismatch(normalizedSkeleton);
+
+        SkeletonMerger.MergeResult mr = SkeletonMerger.merge(normalizedSkeleton, table,
+                SwaggerSpec.parse(extractSwaggerContent(ctx.files, true)).withConfirmed(table.confirmed()));
+        ctx.mergeNotes = mr.notes.stream().filter(n -> n.startsWith("[保留]") || n.contains("丟掉")).toList();
+        mr.notes.stream().filter(n -> LogRouter.VERBOSE || n.startsWith("[保留]"))
+                .forEach(n -> System.out.println("[MERGE] " + n));
+        System.out.printf("[MERGE] Scenario Outline 共 %d 個：填入參數表 %d 個、保留原樣 %d 個、移除重複 %d 個%n",
+                mr.outlinesTotal, mr.merged, mr.keptOriginal, mr.removedDuplicates);
+        if (mr.outlinesTotal == 0) {
+            System.out.println("[MERGE] ⚠ 骨架裡找不到任何 Scenario Outline。骨架中的 Scenario / Examples 行：");
+            int shown = 0;
+            for (String ln : normalizedSkeleton.split("\r?\n")) {
+                String tt = ln.trim();
+                if (tt.regionMatches(true, 0, "Scenario", 0, 8) || tt.regionMatches(true, 0, "Examples", 0, 8)) {
+                    System.out.println("[MERGE]   " + tt);
+                    if (++shown >= 12) break;
+                }
+            }
+        }
+        if (!mr.unusedGroups.isEmpty()) {
+            System.out.println("[MERGE] ⚠ 參數表有、但骨架找不到對應 Outline 的組合：");
+            mr.unusedGroups.forEach(g -> System.out.println("[MERGE]   - " + g));
+        }
+        // 沒有填入也要往下走：認證和資料清理跟參數表無關，少了它們要認證的 API 會全部 401
+        if (mr.merged == 0) System.out.println("[MERGE] 沒有任何 Outline 被填入 → 骨架的值不變，只做後面的整理");
+
+        // 合併後的清理：參數表的值都驗證過，不能再用「看起來像狀態碼就刪」的規則（500 可能是合法邊界值）
+        String content = mr.content;
+        content = quoteParamPlaceholders(content);
+        content = removeNonExistentEndpointScenarios(content, extractSwaggerContent(ctx.files, true));
+        content = ScenarioCleaner.cleanExamplesValues(content, false);
+        content = ScenarioCleaner.deduplicateAndValidateScenarios(content, false);
+        ctx.versions.saveVersion("v1.5", content, "參數表合併");
+
+        KarateScriptFixer.FixResult fix = scriptFixer.fixFormatOnly(content);
+        if (fix.isSuccess() && fix.getFixCount() > 0) {
+            content = fix.getFixedContent();
+            System.out.println("[MERGE] Fixer cleaned " + fix.getFixCount() + " item(s)");
+        }
+        content = injectBackgroundIfMissing(content, ctx.files);
+        String swaggerForAuth = extractSwaggerContent(ctx.files, true);
+        if (swaggerForAuth != null && !swaggerForAuth.isEmpty())
+            content = StateCleanup.applyToScript(ApiAuth.applyToScript(content, SwaggerSpec.parse(swaggerForAuth)), SwaggerSpec.parse(swaggerForAuth));
+        content = ensureScenarioNumbers(content);
+        String pre = ScenarioCleaner.splitMixedStatusAssertions(content);
+        if (!pre.equals(content)) {
+            System.out.println("[MERGE] Mixed assertions corrected before Stage 2");
+            content = pre;
+        }
+        return content;
+    }
+
+    // ── Stage 2：動態驗證與修復迴圈 ─────────────────────────────────────
+    private String runAndRepair(RunContext ctx, String content) {
+        System.out.println("\n" + "═".repeat(80));
+        System.out.println("【第二階段】輕量動態驗證");
+        System.out.println("═".repeat(80));
+
+        String swaggerContent = extractSwaggerContent(ctx.files, true);
+        String finalContent = performStage2Validation(ctx, content, swaggerContent, ctx.customPrompt);
+
+        System.out.println("\n[STEP 13] Save v2.0 (final version)");
+        ctx.versions.saveVersion("v2.0", finalContent, "最終版本");
+        return finalContent;
+    }
+
+    // ── 快速檢查版：存檔之後另外輸出，主要的腳本不動 ─────────────────────
+    private void writeQuickCheck(RunContext ctx, String content) {
+        if (!quickcheckEnabled || content == null) return;
+        String swaggerContent = extractSwaggerContent(ctx.files, true);
+        if (swaggerContent == null || swaggerContent.isEmpty()) return;
+        System.out.println("\n[STEP 14-1] Quick-check version (ECC on positive rows)");
+        SwaggerSpec spec = SwaggerSpec.parse(swaggerContent).withConfirmed(ctx.confirmedParams);
+        try {
+            Minimizer.Result r = Minimizer.quickCheck(content, spec, ctx.paramBases, OperationGraph.fromFiles(ctx.files), script -> {
+                getKarateProbeExecutor().setExecuteTimeoutSeconds(probeSeconds(ctx, script));
+                return getKarateProbeExecutor().executeTest(script, "quickcheck", KarateExecutor.TestMode.EXECUTE).getScenarioRecords();
+            }, ctx.runId);
+            java.nio.file.Path out = Paths.get(karateSaver.getConfig().getOutputDirectory(), ctx.runId + "_quick.feature");
+            java.nio.file.Files.createDirectories(out.getParent());
+            java.nio.file.Files.writeString(out, r.content(), StandardCharsets.UTF_8);
+            System.out.printf("  [快速檢查] Examples 列 %d → %d，Karate 執行 %d 次，拆開 %d 次，存到 %s%n",
+                    r.rowsBefore(), r.rowsAfter(), r.verifyRuns(), r.splits(), out);
+            r.notes().forEach(n -> System.out.println("  [快速檢查] " + n));
+            ctx.metrics.put("quickCheck", "file", out.toString());
+            ctx.metrics.put("quickCheck", "rowsBefore", r.rowsBefore());
+            ctx.metrics.put("quickCheck", "rowsAfter", r.rowsAfter());
+            ctx.metrics.put("quickCheck", "karateRuns", r.verifyRuns());
+            ctx.metrics.put("quickCheck", "splits", r.splits());
+            ctx.metrics.put("quickCheck", "combinationFailures", r.notes());
+            ctx.metrics.put("quickCheck", "mapping", r.mapping());
+            ctx.metrics.section("quickCheckScript").putAll(RunMetrics.analyzeScript(r.content(), spec));
+        } catch (Exception e) {
+            System.out.println("  [快速檢查] 失敗，沒有輸出：" + e);
+            ctx.metrics.put("quickCheck", "error", String.valueOf(e));
+        }
+    }
+
+    // ── 步驟 12~14：存檔、驗證檔案、覆蓋率 ──────────────────────────────
+    private KarateCoverageReporter.CoverageReport save(RunContext ctx, String finalContent) {
+        System.out.println("\n[STEP 14] Save test file");
+        String savedScript = saveContentWithMetadata(ctx, finalContent, ctx.files, ctx.customPrompt);
+        writeQuickCheck(ctx, savedScript);
+
+        System.out.println("\n[STEP 15] Verify generated output");
+        verifyGeneratedFiles();
+
+        String swaggerContent = extractSwaggerContent(ctx.files, true);
+        KarateCoverageReporter.CoverageReport coverageReport = null;
+        try {
+            // 直接使用已取得的 swaggerContent，不再重複 extract（避免 ctx.files 被修改後取到空值）
+            if (swaggerContent != null && !swaggerContent.isEmpty()) {
+                // 分析這次實際存檔的內容；不去讀資料夾裡「最新」的檔案（存檔失敗或多人同時執行時會讀到別次的結果）
+                coverageReport = coverageReporter.analyzeAndPrint(savedScript, swaggerContent);
+                Map<String, Object> scriptMetrics = RunMetrics.analyzeScript(savedScript, SwaggerSpec.parse(swaggerContent).withConfirmed(ctx.confirmedParams));
+                ctx.metrics.section("finalScript").putAll(scriptMetrics);
+                System.out.printf("   參數覆蓋：%s/%s 個參數在腳本裡，%s 個有合法值，%s/%s 個可違反的參數有違規值，邊界值 %s/%s%n",
+                        scriptMetrics.get("paramsInScript"), scriptMetrics.get("paramsTotal"),
+                        scriptMetrics.get("paramsWithValidValue"), scriptMetrics.get("paramsWithInvalidValue"),
+                        scriptMetrics.get("paramsThatCanBeViolated"), scriptMetrics.get("boundaryValuesCovered"),
+                        scriptMetrics.get("boundaryValuesTotal"));
+                if (!Integer.valueOf(0).equals(scriptMetrics.get("enumerationParamsTotal")))
+                    System.out.printf("   列舉參數（沒有邊界）：%s/%s 個達標（接受 ≥%d 個值、拒絕 ≥%d 個值）%n",
+                        scriptMetrics.get("enumerationParamsReachedTarget"), scriptMetrics.get("enumerationParamsTotal"),
+                        ParamCandidateFinder.ENUMERATION_VALID_TARGET, ParamCandidateFinder.ENUMERATION_REJECTED_TARGET);
+            } else {
+                System.out.println("\n[STEP 16] Coverage analysis skipped (no Swagger spec)");
+            }
+        } catch (Exception coverageEx) {
+            System.out.println("\n[STEP 16] Coverage analysis failed: " + coverageEx.getMessage());
+        }
+        return coverageReport;
     }
 
     // ════════════════════════════════════════════════════════════════════════
     // 【第一階段】靜態語法驗證和修復（保持不變）
     // ════════════════════════════════════════════════════════════════════════
 
-    private String performStage1Validation(String initialContent, List<FileData> fileDataList,
-                                           String customPrompt, String verificationMode) {
-        System.out.println("\n 步驟 4：驗證（收集所有問題）");
-
-        System.out.println("\n   步驟 4-1：Detector 偵測語法問題...");
-        KarataSyntaxDetector.DetectionResult syntaxResult = syntaxDetector.detect(initialContent);
-        System.out.println(String.format("    發現 %d 個問題（涵蓋 %d 個 Scenario）",
-                syntaxResult.problems.size(), syntaxResult.totalScenarios));
-
-        System.out.println("\n   步驟 4-2：Swagger 驗證 API 規格（含 URL + Status Code 靜態驗證）...");
+    private String performStage1Validation(RunContext ctx, String initialContent, List<FileData> fileDataList,
+                                           String customPrompt) {
         String swaggerContent = extractSwaggerContent(fileDataList, true);
-        SwaggerBasedValidator.ValidationResult swaggerResult =
-                swaggerValidator.validate(initialContent, swaggerContent);
-        System.out.println(String.format("    Swagger 問題：%d 個", swaggerResult.issues.size()));
-        swaggerResult.issues.stream()
-                .filter(i -> i.type.equals("StatusCode不在Swagger中") || i.type.equals("URL不在Swagger中"))
-                .forEach(i -> System.out.println("     • [" + i.type + "] "
-                        + i.scenarioName + ": " + i.description));
-        if (!swaggerContent.isEmpty() && swaggerResult.coverage != null) {
-            System.out.println(String.format("    API 覆蓋率：%.1f%% (%d/%d)",
-                    swaggerResult.coverage.coveragePercentage,
-                    swaggerResult.coverage.coveredEndpoints,
-                    swaggerResult.coverage.totalEndpoints));
-            if (!swaggerResult.coverage.isSufficient())
-                System.out.println("      覆蓋率低於 80%");
-        }
+        String working = initialContent;
+        String best = null;
+        int bestScore = Integer.MAX_VALUE;
 
-        boolean hasProblems = !syntaxResult.problems.isEmpty() || swaggerResult.hasIssues();
+        for (int iter = 1; iter <= MAX_SKELETON_ITERATIONS; iter++) {
+            System.out.println("\n[STEP 4] [A] Syntax check (round " + iter + "/" + MAX_SKELETON_ITERATIONS + ")");
 
-        String workingContent = initialContent;
-        if (!hasProblems) {
-            System.out.println("\n   第一階段驗證通過，無需修正");
-        } else {
-            System.out.println("\n 步驟 5：LLM 修正問題");
-            workingContent = fixProblems(initialContent, syntaxResult.problems,
-                    swaggerResult.issues, swaggerContent, customPrompt);
+            // 1. 開 Agent 時程式只整理格式，修錯交給修復 Agent；關 Agent 時程式先修
+            boolean agents = agentAOn();
+            working = agents ? normalizeSkeleton(working) : programFixSkeleton(working, fileDataList, swaggerContent);
 
-            System.out.println("\n️  步驟 6：Fixer 清理");
-            KarateScriptFixer.FixResult fixResult = scriptFixer.fixKarateScript(workingContent);
-            if (fixResult.isSuccess() && fixResult.getFixCount() > 0) {
-                workingContent = fixResult.getFixedContent();
-                System.out.println("   Fixer 修正了 " + fixResult.getFixCount() + " 項");
+            // 2. 驗證：dry-run 看格式，再加靜態檢查
+            KarateExecutor.ExecutionResult dry = dryRunExecutor.executeTest(
+                    working, "skeleton", KarateExecutor.TestMode.DRY_RUN);
+            List<String> parseErrors = dry.isSyntaxValid() ? new ArrayList<>() : new ArrayList<>(dry.getSyntaxErrors());
+            KarataSyntaxDetector.DetectionResult syntaxResult = syntaxDetector.detect(working);
+            SwaggerBasedValidator.ValidationResult swaggerResult = swaggerValidator.validate(working, swaggerContent);
+
+            List<KarataSyntaxDetector.Problem> toFix = Karate.agent.ScriptFindings.toFix(working, syntaxResult.problems, swaggerResult.issues);
+            if (agents) ctx.metrics.put("aLine", "recordedOnly", Karate.agent.ScriptFindings.recorded(syntaxResult.problems, swaggerResult.issues));
+            int problems = parseErrors.size() + (agents ? toFix.size() : syntaxResult.problems.size() + swaggerResult.issues.size());
+            System.out.printf("   dry-run 錯誤 %d、語法問題 %d、Swagger 問題 %d%n",
+                    parseErrors.size(), syntaxResult.problems.size(), swaggerResult.issues.size());
+            ctx.metrics.append("aLine", "problemsPerIteration", problems);
+
+            // 解析失敗比其他問題嚴重：整份腳本都跑不了
+            int score = parseErrors.size() * 1000 + problems;
+            if (score < bestScore) {
+                best = working;
+                bestScore = score;
+            }
+            if (problems == 0) {
+                System.out.println("   格式驗證通過");
+                break;
+            }
+            if (iter == MAX_SKELETON_ITERATIONS) {
+                System.out.println("   到達上限，保留問題最少的版本（問題記錄在實驗指標）");
+                parseErrors.forEach(e -> ctx.metrics.append("aLine", "unresolved", KarateLogDigest.cleanMessage(e)));
+                syntaxResult.problems.forEach(pr -> ctx.metrics.append("aLine", "unresolved", pr.scenarioName + "：" + pr.type));
+                swaggerResult.issues.forEach(i -> ctx.metrics.append("aLine", "unresolved", i.scenarioName + "：" + i.type));
+                break;
+            }
+
+            // 3. 交給偵錯、修復、驗證 Agent，或由 LLM 修，下一輪再驗證
+            if (agents) {
+                System.out.println("   交給偵錯、修復、驗證 Agent");
+                final String swagger = swaggerContent;
+                SwaggerSpec spec = SwaggerSpec.parse(swaggerContent);
+                List<Karate.agent.Failure> failures = parseErrors.isEmpty() ? Karate.agent.Failure.fromSyntax(working, toFix)
+                        : List.of(Karate.agent.Failure.wholeScript(parseErrors.stream().map(KarateLogDigest::cleanMessage).toList()));
+                Karate.agent.RepairLoop.Report report = repairLoop(spec).runSkeleton(working, failures, new Karate.agent.VerifyAgent.SkeletonEnv(
+                        script -> dryRunExecutor.executeTest(script, "skeleton", KarateExecutor.TestMode.DRY_RUN),
+                        script -> swaggerValidator.validate(script, swagger).issues, spec));
+                verdictTexts(report.verdicts()).forEach(v -> ctx.metrics.append("aLine", "agentVerdicts", v));
+                report.needHuman().forEach(n -> ctx.metrics.append("aLine", "agentNeedHuman", n));
+                working = report.script();
+            } else {
+                System.out.println("   程式修不了，呼叫 LLM");
+                ctx.metrics.increment("aLine", "llmCalls", 1);
+                working = parseErrors.isEmpty()
+                        ? fixProblems(working, syntaxResult.problems, swaggerResult.issues, swaggerContent, customPrompt)
+                        : fixParseErrors(working, parseErrors);
             }
         }
 
-        workingContent = injectBackgroundIfMissing(workingContent, fileDataList);
-        // v7.6 新增：確保每個 Scenario 都有能打到正確端點的 Given path，避免「有 Background url 但沒 path」的假覆蓋
-        workingContent = ensureScenarioPathsExist(workingContent, extractSwaggerContent(fileDataList, true));
-        workingContent = ensureScenarioNumbers(workingContent);
-        workingContent = deduplicateAndValidateScenarios(workingContent);
+        System.out.println("\n[STEP 6] [A] Save v1.1 (validated skeleton)");
+        ctx.versions.saveVersion("v1.1", best, "A 線格式驗證完成");
+        return best;
+    }
 
-        System.out.println("\n 步驟 7：暫存 v1.1（語法修復版）");
-        versionManager.saveVersion("v1.1", workingContent, "第一階段修正完成");
-        System.out.println("\n   第一階段修正完成");
-        return workingContent;
+    /** A 線每輪都輸出問題數，上限到了就停，避免無止盡呼叫 LLM。 */
+    private static final int MAX_SKELETON_ITERATIONS = 3;
+
+    /** 開 Agent 時只統一格式，不算修錯：有 Examples 的改成 Outline、名稱去重、刪重複、補編號。 */
+    private String normalizeSkeleton(String content) {
+        String out = FeatureNormalizer.promoteScenariosWithExamples(content).content;
+        out = FeatureNormalizer.uniquifyScenarioNames(out).content;
+        out = ScenarioCleaner.deduplicateAndValidateScenarios(out, true);
+        return ensureScenarioNumbers(out);
+    }
+
+    /** 骨架的確定性修復：不呼叫 LLM。 */
+    private String programFixSkeleton(String content, List<FileData> files, String swaggerContent) {
+        String out = FeatureNormalizer.promoteScenariosWithExamples(content).content;
+        out = FeatureNormalizer.uniquifyScenarioNames(out).content;
+        KarateScriptFixer.FixResult fixed = scriptFixer.fixKarateScript(out);
+        if (fixed.isSuccess()) out = fixed.getFixedContent();
+        out = injectBackgroundIfMissing(out, files);
+        out = ensureScenarioPathsExist(out, swaggerContent);
+        out = removeNonExistentEndpointScenarios(out, swaggerContent);
+        out = ScenarioCleaner.deduplicateAndValidateScenarios(out, true);
+        return ensureScenarioNumbers(out);
+    }
+
+    /** dry-run 解析失敗（整份腳本跑不了）：把錯誤訊息給 LLM 修整份腳本。 */
+    private String fixParseErrors(String content, List<String> parseErrors) {
+        StringBuilder p = new StringBuilder();
+        p.append(PromptLibrary.get("karate/parse_repair", "part01"));
+        parseErrors.forEach(e -> p.append(PromptLibrary.render("karate/parse_repair", "part02", "value1", KarateLogDigest.cleanMessage(e))));
+        p.append(PromptLibrary.render("karate/parse_repair", "part03", "content", content));
+        try {
+            String raw = chatModel.call(new Prompt(p.toString())).getResult().getOutput().getText();
+            String cleaned = extractKarateFromLlmResponse(raw);
+            if (cleaned.isEmpty()) cleaned = cleanLLMOutput(raw);
+            if (repairIsUsable(content, cleaned)) return cleaned;
+            System.out.println("   LLM 回傳的腳本不完整，不採用");
+        } catch (Exception e) {
+            System.err.println("   LLM 修正失敗: " + e.getMessage());
+        }
+        return content;
     }
 
     // ════════════════════════════════════════════════════════════════════════
     // 【第二階段】輕量動態驗證（v7.4 新架構）
     // ════════════════════════════════════════════════════════════════════════
 
-    /** Maximum repair iterations to prevent infinite loops */
-    private static final int MAX_REPAIR_ITERATIONS = 3;
+    // ════════════════════════════════════════════════════════════════════════
+    // v7.7：Stage 2 HTTP 驗證改用 Karate 引擎（真實發送請求，取得狀態碼與 response）
+    // ════════════════════════════════════════════════════════════════════════
 
-    private String performStage2Validation(String phase1Content, String swaggerContent,
+    /** true = 用 Karate 引擎真實發送請求；false = 使用原本的 HttpProbeValidator。引擎出錯時會自動退回。 */
+    private static final boolean USE_KARATE_ENGINE_FOR_PROBE = true;
+
+    /**
+     * Stage 2 專用的 Karate 執行器（EXECUTE，真實發送）。
+     *   executeTimeoutSeconds : 單次驗證總時間上限（第一個 Scenario 開始後起算）
+     *   readTimeoutMs         : 單次請求讀取逾時
+     *   requestDelayMs        : 兩次請求最短間隔，避免公開 API 限流
+     *   預設允許全部 HTTP method；只想送 GET 時加 .allowedMethods("GET")
+     */
+    private volatile KarateExecutor karateProbeExecutor;
+
+    /**
+     * Field injection 發生在建構子與 field initializer 之後；因此不能在 field initializer
+     * 建立 executor，否則 Spring 的 KarateExecutorConfig 永遠不會生效。
+     */
+    /** 列數多就要給更多時間，否則大部分的列根本沒有送出。API 被認證擋住時多跑也沒有意義，維持下限。 */
+    private int probeSeconds(RunContext ctx, String script) {
+        String swagger = extractSwaggerContent(ctx.files, true);
+        boolean blocked = swagger != null && !swagger.isEmpty() && ApiAuth.blocked(SwaggerSpec.parse(swagger));
+        if (blocked) return MIN_PROBE_SECONDS;
+        long rows = script.lines().filter(l -> l.trim().startsWith("|")).count();
+        int max = Integer.getInteger("latga.run.maxSeconds", DEFAULT_MAX_PROBE_SECONDS);
+        return (int) Math.max(MIN_PROBE_SECONDS, Math.min(max, rows * 3 / 2));
+    }
+
+    private KarateExecutor getKarateProbeExecutor() {
+        KarateExecutor current = karateProbeExecutor;
+        if (current != null) return current;
+        synchronized (this) {
+            if (karateProbeExecutor == null) {
+                KarateExecutor.ExecutorConfig config = executorConfig != null
+                        ? executorConfig.toExecutorConfig()
+                        : KarateExecutor.ExecutorConfig.defaultConfig()
+                        .executeTimeoutSeconds(90)
+                        .connectTimeoutMs(5_000)
+                        .readTimeoutMs(10_000)
+                        .requestDelayMs(100);
+                karateProbeExecutor = new KarateExecutor(config
+                        .testMode(KarateExecutor.TestMode.EXECUTE)
+                        .executionMode(KarateExecutor.ExecutionMode.RUNNER_API));
+            }
+            return karateProbeExecutor;
+        }
+    }
+
+    /**
+     * 對腳本做 HTTP 驗證，回傳與 HttpProbeValidator 相同格式的 ProbeReport。
+     *
+     * 逐列結果的處理：
+     *   有收到回應       → ProbeResult（實際狀態碼 vs 斷言；不符者進 mismatches）
+     *   腳本本身寫錯     → 記入 ctx.scriptErrors（SCRIPT_ERROR，DRY_RUN 看不出來的那種）
+     *   逾時 / 連線失敗  → 環境問題，只印出，不列入修復
+     */
+    private HttpProbeValidator.ProbeReport runProbe(RunContext ctx, String content) {
+        ctx.scriptErrors = new ArrayList<>();
+        ctx.lastRecords = new ArrayList<>();
+        if (!USE_KARATE_ENGINE_FOR_PROBE) return httpProbeValidator.probe(content);
+
+        KarateExecutor.ExecutionResult exec;
+        try {
+            getKarateProbeExecutor().setExecuteTimeoutSeconds(probeSeconds(ctx, content));
+            exec = getKarateProbeExecutor().executeTest(
+                    content, "stage2_probe", KarateExecutor.TestMode.EXECUTE);
+        } catch (Throwable t) {   // 含 NoClassDefFoundError / NoSuchMethodError（相依衝突）
+            System.out.println("         [Karate] 引擎執行失敗：" + t.getClass().getSimpleName()
+                    + " - " + t.getMessage());
+            System.out.println("         [Karate] 退回 HttpProbeValidator");
+            return httpProbeValidator.probe(content);
+        }
+
+        ctx.lastRecords = exec.getScenarioRecords();
+        ctx.lastDigest = KarateLogDigest.from(exec);
+        ctx.lastDigest.saveTo(Paths.get("output", "karate-logs"), ctx.runId);
+        System.out.println("         [Karate] " + ctx.lastDigest.summaryLine());
+
+        List<KarateExecutor.ScenarioRecord> records = exec.getScenarioRecords();
+        if (records.isEmpty()) {
+            // 腳本解析失敗：一個請求都沒送，不是「沒有問題」，要交給修復，不能退回靜態探測矇混過去
+            if (!exec.isSyntaxValid() && !exec.isTimedOut() && !exec.getSyntaxErrors().isEmpty()) {
+                exec.getSyntaxErrors().forEach(e ->
+                        ctx.scriptErrors.add("Feature 解析失敗: " + KarateLogDigest.cleanMessage(e)));
+                return new HttpProbeValidator.ProbeReport(new ArrayList<>(), true);
+            }
+            String why = (exec.getErrorOutput() != null && !exec.getErrorOutput().isBlank())
+                    ? exec.getErrorOutput() : exec.getSummary();
+            System.out.println("         [Karate] 沒有取得任何逐列結果（" + probeShorten(why, 160)
+                    + "），退回 HttpProbeValidator");
+            return httpProbeValidator.probe(content);
+        }
+
+        List<HttpProbeValidator.ProbeResult> results = new ArrayList<>();
+        int gotResponse = 0, noResponse = 0, scriptErrors = 0, mismatchesShown = 0, passedOnAuthError = 0;
+        for (KarateExecutor.ScenarioRecord r : records) {
+            if (r.isSkipped()) continue;
+
+            if ("SCRIPT_ERROR".equals(r.getErrorType())) {
+                scriptErrors++;
+                ctx.scriptErrors.add("Scenario '" + r.getName() + "' (line " + r.getLine() + "): "
+                        + probeShorten(r.getErrorMessage(), 200));
+                continue;
+            }
+
+            List<KarateExecutor.HttpCallRecord> calls = r.getCalls();
+            if (calls.isEmpty()) {
+                noResponse++;
+                System.out.println("         [Karate] 無回應（" + r.getErrorType() + "，環境問題，不列入修復）: line "
+                        + r.getLine() + " " + r.getName());
+                continue;
+            }
+
+            gotResponse++;
+            KarateExecutor.HttpCallRecord c = calls.get(calls.size() - 1);
+            Map<String, String> row = new LinkedHashMap<>();
+            r.getExampleData().forEach((k, v) -> row.put(k, String.valueOf(v)));
+            HttpProbeValidator.ProbeResult pr = new HttpProbeValidator.ProbeResult(
+                    r.getName(), c.getMethod(), c.getUrl(), c.getStatus(),
+                    r.getAssertedStatusCodes(), null, row);
+            results.add(pr);
+            if (r.isPassed() && (c.getStatus() == 401 || c.getStatus() == 403 || c.getStatus() == 407)) passedOnAuthError++;
+
+            if (pr.mismatch && (LogRouter.VERBOSE || ++mismatchesShown <= MAX_MISMATCH_EXAMPLES)) {
+                String body = c.isBinary() ? "(binary " + c.getResponseBytes() + " bytes)"
+                        : probeShorten(c.getResponseBody(), 150);
+                System.out.println("         [Karate] line " + r.getLine() + "  " + c.getMethod() + " " + c.getUrl()
+                        + "  -> " + c.getStatus() + " (" + c.getResponseTimeMillis() + "ms)  asserted="
+                        + r.getAssertedStatusCodes() + "\n                  response: " + body);
+            } else if (!pr.mismatch && !r.isPassed()) {
+                // 狀態碼對了但其他斷言失敗（例如 match response.id == 1）：一樣是腳本要修的問題
+                ctx.scriptErrors.add("Scenario '" + r.getName() + "' (line " + r.getLine() + ") 斷言失敗: "
+                        + probeShorten(KarateLogDigest.cleanMessage(r.getErrorMessage()), 200));
+            }
+        }
+
+        System.out.println("         [Karate] 共 " + records.size() + " 列：有回應 " + gotResponse
+                + " / 無回應 " + noResponse + " / 腳本錯誤 " + scriptErrors
+                + "（耗時 " + exec.getExecutionTimeMillis() + "ms）");
+
+        ctx.metrics.put("realRun", "passedOnAuthError", passedOnAuthError);
+        if (passedOnAuthError > 0)
+            System.out.println("         ⚠ 其中 " + passedOnAuthError + " 列是因為認證失敗（401/403）才通過，不代表參數真的被 API 驗證");
+
+        boolean networkLooksDown = (gotResponse == 0 && noResponse > 0);
+        return new HttpProbeValidator.ProbeReport(results, !networkLooksDown);
+    }
+
+    /** 要交給修復的 mismatch：排除連線失敗（環境問題）和路徑沒代入值的假陽性。 */
+    private static List<HttpProbeValidator.ProbeResult> realMismatches(HttpProbeValidator.ProbeReport report) {
+        return report.mismatches.stream()
+                .filter(r -> !r.isConnectionError())
+                .filter(r -> r.url == null || (!r.url.contains("<") && !r.url.contains("''")))
+                .collect(Collectors.toList());
+    }
+
+    private static String probeShorten(String s, int max) {
+        if (s == null) return "";
+        String one = s.replace("\r", " ").replace("\n", " ").trim();
+        return one.length() <= max ? one : one.substring(0, max) + "...";
+    }
+
+    /** Maximum repair iterations to prevent infinite loops */
+    private static final int MAX_REPAIR_ITERATIONS = 5;
+    private static final int MAX_REGRESSION_RUNS = 2;
+
+    private String performStage2Validation(RunContext ctx, String phase1Content, String swaggerContent,
                                            String customPrompt) {
         // Pre-pass: fix mixed assertions before HTTP probe
-        String preCleaned = splitMixedStatusAssertions(phase1Content);
+        String preCleaned = ScenarioCleaner.splitMixedStatusAssertions(phase1Content);
         if (!preCleaned.equals(phase1Content)) {
             System.out.println("[STAGE 2 PRE] Mixed assertions corrected before HTTP probe");
             phase1Content = preCleaned;
         }
 
-        System.out.println("\n[STEP 8] Layer A - Swagger Static Analysis");
+        System.out.println("\n[STEP 10] Static analysis against Swagger");
         SwaggerResponsesAnalyzer.AnalysisResult responsesResult =
                 responsesAnalyzer.analyze(phase1Content, swaggerContent);
         System.out.println("         Swagger issues: " + responsesResult.issues.size());
 
-        System.out.println("\n[STEP 9] Layer B - HTTP Probe");
-        HttpProbeValidator.ProbeReport probeReport = httpProbeValidator.probe(phase1Content);
-        List<HttpProbeValidator.ProbeResult> realMismatchList = probeReport.mismatches.stream()
-                .filter(r -> r.url == null || (!r.url.contains("<") && !r.url.contains("''")))
-                .collect(java.util.stream.Collectors.toList());
+        System.out.println("\n[STEP 11] Karate real run");
+        HttpProbeValidator.ProbeReport probeReport = runProbe(ctx, phase1Content);
+        final int scriptErrorsInitial = ctx.scriptErrors.size();
+        List<HttpProbeValidator.ProbeResult> realMismatchList = realMismatches(probeReport);
+
+        if (!probeReport.networkAvailable) {
+            // 連不上不是「沒有問題」：照實回報，也不要叫 LLM 修
+            System.out.println("[STAGE 2 RESULT] NOT VERIFIED - API 連不上，這份腳本沒有實際驗證過");
+            ctx.lastProbeMismatches = new ArrayList<>();
+            return phase1Content;
+        }
 
         // v7.6 新增：探測不到任何 mismatch 時，主動確認是不是因為根本沒 Scenario 打得到端點
         // （避免「HttpProbe 找不到可探測端點」跟「覆蓋率報告 100%」同時出現卻沒人發現的矛盾）
@@ -477,70 +1205,198 @@ public class KarateGeneratorGPT {
             }
         }
 
+        ctx.lastProbeMismatches = realMismatchList;
         System.out.println("         Real mismatches: " + realMismatchList.size());
-        if (!realMismatchList.isEmpty())
-            realMismatchList.forEach(r -> System.out.println(
+        if (!realMismatchList.isEmpty()) {
+            realMismatchList.stream().collect(Collectors.groupingBy(r -> r.actualStatusCode, java.util.TreeMap::new, Collectors.counting()))
+                    .forEach((status, n) -> System.out.println("         - 實際回 " + status + "：" + n + " 列"));
+            if (LogRouter.VERBOSE) realMismatchList.forEach(r -> System.out.println(
                     "         - '" + r.scenarioName + "'  " + r.method + " " + r.url
                             + "  asserted=" + r.assertedCodes + "  actual=" + r.actualStatusCode));
+        }
+
+        if (scriptErrorsInitial > 0) {
+            System.out.println("         Karate script errors: " + scriptErrorsInitial);
+            ctx.scriptErrors.forEach(e -> System.out.println("         - " + e));
+        }
 
         boolean hasResponsesIssues = responsesResult.hasIssues();
         boolean hasRealMismatches  = !realMismatchList.isEmpty();
-        int totalIssues = responsesResult.issues.size() + realMismatchList.size();
+        int totalIssues = responsesResult.issues.size() + realMismatchList.size() + scriptErrorsInitial;
 
         System.out.println("\n[STAGE 2 SUMMARY] Issues found: " + totalIssues);
 
-        if (!hasResponsesIssues && !hasRealMismatches) {
+        if (!hasResponsesIssues && !hasRealMismatches && scriptErrorsInitial == 0) {
             System.out.println("[STAGE 2 RESULT] PASS - Issues: 0 | Resolved: 0 | Remaining: 0");
+            ctx.metrics.append("realRun", "remainingPerIteration", 0);
+            if (ctx.lastDigest != null) {
+                ctx.metrics.put("realRun", "finalRows", ctx.lastDigest.total());
+                ctx.metrics.put("realRun", "finalPassed", ctx.lastDigest.passed());
+                ctx.metrics.put("realRun", "finalFailed", ctx.lastDigest.failed());
+            }
             return phase1Content;
         }
 
-        // ── Self-repair loop (up to MAX_REPAIR_ITERATIONS) ─────────────────
+        // ── 修復回圈：程式先修 → 驗證；程式沒東西可修才記錄並呼叫 LLM → 驗證 ─────
+        // 只保留「實際驗證過、問題最少」的版本：某一輪修壞了就退回去，不會把更差的腳本往下傳
         String working = phase1Content;
-        int remainingIssues = totalIssues;
+        int bestRemaining = totalIssues;
+        HttpProbeValidator.ProbeReport bestReport = probeReport;
+        List<HttpProbeValidator.ProbeResult> bestMismatches = realMismatchList;
+        List<String> bestScriptErrors = new ArrayList<>(ctx.scriptErrors);
+        List<KarateExecutor.ScenarioRecord> bestRecords = ctx.lastRecords;
+        KarateLogDigest bestDigest = ctx.lastDigest;
+        ctx.metrics.append("realRun", "remainingPerIteration", totalIssues);
 
-        for (int iter = 1; iter <= MAX_REPAIR_ITERATIONS; iter++) {
-            System.out.println("\n[STEP 10] LLM Repair (iteration " + iter + "/" + MAX_REPAIR_ITERATIONS + ")");
-            String fixed = fixDynamicErrors(working, responsesResult, probeReport, customPrompt, swaggerContent);
+        // 開 Agent 時每一輪都是全部修完之後的整份回歸，最多 2 次
+        int maxIterations = agentMergedOn() ? MAX_REGRESSION_RUNS : MAX_REPAIR_ITERATIONS;
+        for (int iter = 1; iter <= maxIterations && bestRemaining > 0; iter++) {
+            System.out.println("\n[STEP 12] Repair (iteration " + iter + "/" + maxIterations + ")");
 
-            KarateScriptFixer.FixResult fr = scriptFixer.fixKarateScript(fixed);
-            if (fr.isSuccess() && fr.getFixCount() > 0) {
-                fixed = fr.getFixedContent();
-                System.out.println("         Fixer cleaned " + fr.getFixCount() + " item(s)");
+            // 1. 程式修
+            ScriptStatusRepair.Result program = ScriptStatusRepair.repair(working, bestRecords,
+                    swaggerContent == null || swaggerContent.isEmpty() ? null : SwaggerSpec.parse(swaggerContent));
+            program.apiNotes.forEach(n -> ctx.metrics.append("realRun", "apiNotes", n));
+            String fixed;
+            if (program.changed() && !agentMergedOn()) {
+                System.out.printf("         程式修復：語法 %d%n", program.scriptFixes);
+                ctx.metrics.increment("realRun", "programScriptFixes", program.scriptFixes);
+                fixed = program.content;
+            } else {
+                // 2. 程式修不了：環境和資料狀態的問題 LLM 也修不了，只有腳本本身的錯才交給 LLM
+                LogRouter.printGrouped("         測試找到的不符：", program.unresolved);
+                ctx.metrics.put("realRun", "findings", program.unresolved);
+                if (agentMergedOn() && !bestRecords.isEmpty()) {
+                    // 3. Agent 2 判斷每組失敗；只有根因在腳本才交給 Agent 3 修、Agent 4 驗收，其他只進報告
+                    SwaggerSpec specForAgents = SwaggerSpec.parse(swaggerContent);
+                    // 資料狀態（預期成功卻回 404 / 409）也交給 Agent：換成 API 真實存在、狀態合適的資料再測一次；
+                    // 只換參照用的 id，邊界值不動。找不到合適的資料才和以前一樣當資料狀態寫進報告
+                    List<Karate.agent.Failure> failures = Karate.agent.Failure.fromRun(working, bestRecords, specForAgents);
+                    if (failures.isEmpty()) {
+                        System.out.println("         沒有要交給 Agent 的失敗，停止修復");
+                        break;
+                    }
+                    System.out.println("         交給 Agent 2、3、4：" + failures.size() + " 組失敗");
+                    Karate.agent.RepairLoop.Report report = repairLoop(specForAgents).runMerged(working, failures, ctx.mergeNotes,
+                            Karate.agent.RepairLoop.passedRows(bestRecords),
+                            new Karate.agent.VerifyAgent.MergedEnv(
+                                    script -> dryRunExecutor.executeTest(script, "agent_verify", KarateExecutor.TestMode.DRY_RUN),
+                                    script -> getKarateProbeExecutor().executeTest(script, "agent_verify", KarateExecutor.TestMode.EXECUTE),
+                                    r -> ScriptStatusRepair.isDataState(r, specForAgents), OperationGraph.fromFiles(ctx.files), specForAgents),
+                            ctx.mergedVerdicts, f -> Karate.agent.ParamRepairStage.reuse(ctx.paramVerdicts, f));
+                    verdictTexts(report.verdicts()).forEach(v -> ctx.metrics.append("realRun", "agentVerdicts", v));
+                    report.log().forEach(v -> ctx.metrics.append("realRun", "agentRepairLog", v));
+                    report.needHuman().forEach(v -> ctx.metrics.append("realRun", "agentNeedHuman", v));
+                    fixed = report.script();
+                    if (fixed.equals(working)) {
+                        System.out.println("         Agent 判斷剩下的不是腳本的問題，預期不依實際回應改變，停止修復");
+                        break;
+                    }
+                } else {
+                    boolean llmCanHelp = !bestScriptErrors.isEmpty() || bestRecords.isEmpty();
+                    if (!llmCanHelp) {
+                        System.out.println("         剩下的是測試找到的問題，預期不依實際回應改變，停止修復");
+                        break;
+                    }
+                    System.out.println("         呼叫 LLM");
+                    ctx.metrics.increment("realRun", "llmCalls", 1);
+                    HttpProbeValidator.ProbeReport forLlm = bestRecords.isEmpty()
+                            ? bestReport : new HttpProbeValidator.ProbeReport(new ArrayList<>(), true);
+                    fixed = fixDynamicErrors(ctx, working, responsesResult, forLlm, customPrompt, swaggerContent);
+                    if (fixed.equals(working)) {
+                        System.out.println("         LLM 沒有產生可用的修正，停止修復");
+                        break;
+                    }
+                }
+                if (!Karate.agent.RepairGuard.sameExpectations(working, fixed)) {
+                    System.out.println("         修復改了狀態碼斷言，不採用：預期不依實際回應改變");
+                    break;
+                }
             }
+            fixed = normalizeAfterRepair(fixed);
 
-            // Re-probe to check if issues were actually fixed
+            // 3. 驗證
             System.out.println("         Re-probing to verify repair...");
-            HttpProbeValidator.ProbeReport reProbeReport = httpProbeValidator.probe(fixed);
-            List<HttpProbeValidator.ProbeResult> remaining = reProbeReport.mismatches.stream()
-                    .filter(r -> r.url == null || (!r.url.contains("<") && !r.url.contains("''")))
-                    .collect(java.util.stream.Collectors.toList());
-
-            int resolvedThisIter = remainingIssues - remaining.size();
-            remainingIssues = remaining.size();
-            working = fixed;
-
-            System.out.println("         Resolved this iteration: " + resolvedThisIter
-                    + " | Remaining: " + remainingIssues);
-
-            if (remainingIssues == 0) {
-                System.out.println("[STAGE 2 RESULT] All issues resolved after " + iter + " iteration(s)");
+            HttpProbeValidator.ProbeReport reProbeReport = runProbe(ctx, fixed);
+            if (!reProbeReport.networkAvailable) {
+                // 連不上不代表問題解決了；這一輪的修改沒有驗證過，不採用
+                System.out.println("[STAGE 2 RESULT] API 連不上，無法驗證修復結果，保留上一個驗證過的版本");
                 break;
             }
+            List<HttpProbeValidator.ProbeResult> remaining = realMismatches(reProbeReport);
 
-            if (iter == MAX_REPAIR_ITERATIONS && remainingIssues > 0) {
-                System.out.println("[STAGE 2 RESULT] Max iterations reached. "
-                        + "Issues found: " + totalIssues
-                        + " | Resolved: " + (totalIssues - remainingIssues)
-                        + " | Remaining: " + remainingIssues);
-                // Update for next iteration with the remaining mismatches
-                probeReport = reProbeReport;
-            } else if (remainingIssues > 0) {
-                // Feed remaining issues back into next iteration
-                probeReport = reProbeReport;
+            int remainingNow = remaining.size() + ctx.scriptErrors.size();
+            System.out.println("         Resolved this iteration: " + (bestRemaining - remainingNow)
+                    + " | Remaining: " + remainingNow);
+            ctx.metrics.append("realRun", "remainingPerIteration", remainingNow);
+
+            if (remainingNow < bestRemaining) {
+                working = fixed;
+                bestRemaining = remainingNow;
+                bestReport = reProbeReport;
+                bestMismatches = remaining;
+                bestScriptErrors = new ArrayList<>(ctx.scriptErrors);
+                bestRecords = ctx.lastRecords;
+                bestDigest = ctx.lastDigest;
+            } else {
+                System.out.println("         這一輪沒有進步，退回上一個版本重試");
+                ctx.scriptErrors = new ArrayList<>(bestScriptErrors);
+                ctx.lastDigest = bestDigest;
+                ctx.lastRecords = bestRecords;
+            }
+
+            if (bestRemaining == 0) {
+                System.out.println("[STAGE 2 RESULT] All issues resolved after " + iter + " iteration(s)");
             }
         }
 
+        ctx.lastProbeMismatches = bestMismatches;
+        ctx.lastDigest = bestDigest;
+        // 分級和失敗列比對讀這份執行紀錄：要是留下來的那一版的，不是退回去之前那一版的
+        ctx.lastRecords = bestRecords;
+        if (bestDigest != null) {
+            ctx.metrics.put("realRun", "finalRows", bestDigest.total());
+            ctx.metrics.put("realRun", "finalPassed", bestDigest.passed());
+            ctx.metrics.put("realRun", "finalFailed", bestDigest.failed());
+            if (bestRecords != null && swaggerContent != null && !swaggerContent.isEmpty()) {
+                SwaggerSpec specForFailures = SwaggerSpec.parse(swaggerContent);
+                long dataState = bestRecords.stream().filter(r -> ScriptStatusRepair.isDataState(r, specForFailures)).count();
+                ctx.metrics.put("realRun", "finalFailedDataState", dataState);
+                if (dataState > 0) System.out.println("         失敗的列裡有 " + dataState + " 列是資料狀態（Swagger 有宣告的 409），不算 API 錯誤");
+            }
+        }
+        if (bestRemaining > 0) {
+            System.out.println("[STAGE 2 RESULT] Issues found: " + totalIssues
+                    + " | Resolved: " + (totalIssues - bestRemaining)
+                    + " | Remaining: " + bestRemaining);
+        }
         return working;
+    }
+
+    /**
+     * 修復之後只做格式整理，不能再跑會依 Scenario 名稱翻轉斷言的 fixKarateScript。
+     */
+    private String normalizeAfterRepair(String content) {
+        String out = FeatureNormalizer.promoteScenariosWithExamples(content).content;
+        KarateScriptFixer.FixResult fr = scriptFixer.fixFormatOnly(out);
+        if (fr.isSuccess()) {
+            out = fr.getFixedContent();
+            if (fr.getFixCount() > 0) System.out.println("         Fixer cleaned " + fr.getFixCount() + " item(s)");
+        }
+        return ScenarioCleaner.splitMixedStatusAssertions(out);
+    }
+
+    /** LLM 回傳的整份腳本是否能用：要是 Feature，而且不能少掉太多 Scenario 或測試列（可能被截斷）。 */
+    static boolean repairIsUsable(String original, String repaired) {
+        if (repaired == null || !repaired.contains("Feature:")) return false;
+        long before = countScenarioLines(original), after = countScenarioLines(repaired);
+        int rowsBefore = KarateExecutor.countActualTestRuns(original);
+        int rowsAfter = KarateExecutor.countActualTestRuns(repaired);
+        return after * 10 >= before * 8 && rowsAfter * 10 >= rowsBefore * 8;
+    }
+
+    private static long countScenarioLines(String content) {
+        return content.lines().filter(l -> l.trim().matches("(?i)^Scenario(\\s+Outline)?\\s*:.*")).count();
     }
 
     /**
@@ -578,126 +1434,99 @@ public class KarateGeneratorGPT {
      *   ② 負向測試拿到 2xx     → 這是 API Bug！保留現有斷言，加上 # API_BUG 標記
      *   ③ 任何測試的 2xx 斷言少寫了 Swagger 定義的其他 2xx → 補全多碼斷言
      */
-    private String fixDynamicErrors(String content,
+    private String fixDynamicErrors(RunContext ctx, String content,
                                     SwaggerResponsesAnalyzer.AnalysisResult responsesResult,
                                     HttpProbeValidator.ProbeReport probeReport,
                                     String customPrompt,
                                     String swaggerContent) {
 
         // 過濾假陽性（URL 含 <param> 殘留 或 '' 空字串）
-        List<HttpProbeValidator.ProbeResult> trueMismatches = new ArrayList<>();
-        for (HttpProbeValidator.ProbeResult r : probeReport.mismatches) {
-            if (r.url != null && (r.url.contains("<") || r.url.contains("''"))) {
-                System.out.println("  [Stage2] 跳過假陽性：" + r.url);
-                continue;
-            }
-            trueMismatches.add(r);
-        }
+        List<HttpProbeValidator.ProbeResult> trueMismatches = realMismatches(probeReport);
 
         boolean hasResponsesIssues = responsesResult.hasIssues();
         boolean hasTrueMismatches  = !trueMismatches.isEmpty();
+        List<String> scriptErrs    = new ArrayList<>(ctx.scriptErrors);
+        boolean hasScriptErrors    = !scriptErrs.isEmpty();
 
-        if (!hasResponsesIssues && !hasTrueMismatches) {
+        if (!hasResponsesIssues && !hasTrueMismatches && !hasScriptErrors) {
             System.out.println("  [Stage2] 過濾假陽性後無真實問題，跳過 LLM 修正");
             return content;
         }
 
         StringBuilder prompt = new StringBuilder();
-        prompt.append("你是 Karate 測試腳本修正專家。請根據 HTTP 探測結果修正以下腳本的斷言。\n\n");
-
-        // ── 三個嚴格分離的等價類別 ────────────────────────────────────────
-        prompt.append("【斷言規則 — 三個等價類別必須嚴格分離，不可混合】\n\n");
-
-        prompt.append("等價類別 1：正向測試（合法輸入，API 應正常處理）\n");
-        prompt.append("  Then match [200, 201, 202, 204] contains responseStatus\n");
-        prompt.append("  適用：有效的資源參數、正常的業務請求、合法的邊界輸入值\n\n");
-
-        prompt.append("等價類別 2：4xx 負向測試（用戶端錯誤，API 拒絕請求）\n");
-        prompt.append("  Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        prompt.append("  適用：不存在的資源（404）、格式錯誤的輸入（400）、未授權（401/403）、超出範圍的參數值\n\n");
-
-        prompt.append("等價類別 3：5xx 負向測試（伺服器錯誤，服務異常）\n");
-        prompt.append("  Then match [500, 502, 503] contains responseStatus\n");
-        prompt.append("  適用：服務崩潰、第三方依賴失敗（通常難以主動觸發）\n\n");
-
-        prompt.append("❌ 絕對禁止的寫法：\n");
-        prompt.append("  Then status 200                                    ← 禁止單一 code\n");
-        prompt.append("  Then match [400, 500] contains responseStatus      ← 禁止 4xx+5xx 混合\n");
-        prompt.append("  Then match [200, 400] contains responseStatus      ← 禁止正向+負向混合\n");
-        prompt.append("  Then match [400, 401, 402, 403, 404, 405, 409, 422, 429, 500, 503] ← 禁止三者混合\n\n");
-
-        prompt.append("【判斷依據】根據 HTTP 實際回傳決定，不依賴 Scenario 名稱猜測：\n");
-        prompt.append("  實際回傳 2xx → 改為等價類別 1（正向全集）\n");
-        prompt.append("  實際回傳 4xx → 改為等價類別 2（4xx 全集）\n");
-        prompt.append("  實際回傳 5xx → 改為等價類別 3（5xx 全集）\n\n");
+        prompt.append(PromptLibrary.get("karate/runtime_repair", "part01"));
 
         // ── HTTP 探測結果 ─────────────────────────────────────────────────
         if (hasTrueMismatches) {
-            prompt.append("【HTTP 探測結果（以此為修正依據）】\n");
+            prompt.append(PromptLibrary.get("karate/runtime_repair", "part02"));
             for (HttpProbeValidator.ProbeResult r : trueMismatches) {
                 int actual = r.actualStatusCode;
                 String assertedStr = r.assertedCodes.toString();
                 String correctAssertion;
                 if (actual >= 200 && actual < 300) {
-                    correctAssertion = "→ 改為正向全集：match [200, 201, 202, 204]";
+                    correctAssertion = PromptLibrary.get("karate/runtime_repair", "part03");
                 } else if (actual >= 400 && actual < 500) {
-                    correctAssertion = "→ 改為 4xx 全集：match [400, 401, 403, 404, 405, 409, 422, 429]";
+                    correctAssertion = PromptLibrary.get("karate/runtime_repair", "part04");
                 } else if (actual >= 500) {
-                    correctAssertion = "→ 改為 5xx 全集：match [500, 502, 503]";
+                    correctAssertion = PromptLibrary.get("karate/runtime_repair", "part05");
                 } else {
-                    correctAssertion = "→ 無法判斷，請保留原斷言";
+                    correctAssertion = PromptLibrary.get("karate/runtime_repair", "part06");
                 }
-                prompt.append(String.format("  Scenario '%s'\n", r.scenarioName));
-                prompt.append(String.format("    %s %s\n", r.method, r.url));
-                prompt.append(String.format("    現有斷言：%s  實際回傳：%d\n", assertedStr, actual));
-                prompt.append(String.format("    %s\n\n", correctAssertion));
+                prompt.append(PromptLibrary.render("karate/runtime_repair", "part07", "r_scenarioName", r.scenarioName, "r_method", r.method, "r_url", r.url, "assertedStr", assertedStr, "actual", actual, "correctAssertion", correctAssertion));
             }
         }
 
         // ── Swagger 靜態問題 ───────────────────────────────────────────────
+        // 狀態碼不符由程式處理（ScriptStatusRepair），到這裡只剩腳本本身的錯
+        // ── Karate 執行期錯誤（腳本本身寫錯，DRY_RUN 看不出來）─────────────────
+        if (hasScriptErrors) {
+            prompt.append(PromptLibrary.get("karate/runtime_repair", "part08"));
+            for (String e : scriptErrs) prompt.append(PromptLibrary.render("karate/runtime_repair", "part09", "e", e));
+            prompt.append(PromptLibrary.get("karate/runtime_repair", "part10"));
+        }
+
+        KarateLogDigest digest = ctx.lastDigest;
+        if (digest != null && digest.hasRepairable()) {
+            prompt.append(PromptLibrary.render("karate/runtime_repair", "part11", "value1", digest.toPromptText(6000)));
+        }
+
         if (hasResponsesIssues) {
-            prompt.append("【Swagger responses 定義問題】\n");
+            prompt.append(PromptLibrary.get("karate/runtime_repair", "part12"));
             for (SwaggerResponsesAnalyzer.AnalysisIssue issue : responsesResult.issues) {
-                prompt.append(String.format("  Scenario '%s'：%s\n",
-                        issue.scenarioName, issue.description));
+                prompt.append(PromptLibrary.render("karate/runtime_repair", "part13", "issue_scenarioName", issue.scenarioName, "issue_description", issue.description));
             }
-            prompt.append("\n");
+            prompt.append(PromptLibrary.get("karate/runtime_repair", "part14"));
         }
 
         // ── Swagger 端點覆蓋提醒 ──────────────────────────────────────────────
         if (swaggerContent != null && !swaggerContent.isBlank()) {
-            List<String> allEndpoints = extractEndpointListFromSwagger(swaggerContent);
+            List<String> allEndpoints = extractEndpointListFromSwagger(ctx, swaggerContent);
             if (!allEndpoints.isEmpty()) {
-                prompt.append("【⚠️ Swagger 端點覆蓋提醒 — 修正後必須自我檢查】\n\n");
-                prompt.append("Swagger 規格定義了以下 ").append(allEndpoints.size())
-                        .append(" 個端點，你的輸出必須涵蓋全部，不得遺漏任何一個：\n");
+                prompt.append(PromptLibrary.render("karate/runtime_repair", "part15", "value1", allEndpoints.size()));
                 for (String ep : allEndpoints) {
-                    prompt.append("  - ").append(ep).append("\n");
+                    prompt.append(PromptLibrary.render("karate/runtime_repair", "part16", "ep", ep));
                 }
-                prompt.append("\n✅ 強制要求：輸出的 Karate 腳本中，上列每個端點都必須至少有一個對應的 Scenario。\n");
-                prompt.append("❌ 禁止因修正斷言而意外刪除或遺漏任何端點的 Scenario。\n");
-                prompt.append("❌ 禁止生成重複的測試案例：同一端點相同 HTTP 方法 + 相同輸入值 + 相同斷言類別 = 重複，必須刪除多餘的那個。\n\n");
+                prompt.append(PromptLibrary.get("karate/runtime_repair", "part17"));
             }
         }
 
-        prompt.append("【需要修正的完整 Karate 腳本】\n```karate\n")
-                .append(content).append("\n```\n\n");
+        prompt.append(PromptLibrary.render("karate/runtime_repair", "part18", "content", content));
 
         if (customPrompt != null && !customPrompt.trim().isEmpty())
-            prompt.append("【額外要求】\n").append(customPrompt).append("\n\n");
+            prompt.append(PromptLibrary.render("karate/runtime_repair", "part19", "customPrompt", customPrompt));
 
-        prompt.append("【輸出要求】\n");
-        prompt.append("1. 只修正 HTTP 探測顯示有問題的 Scenario 斷言\n");
-        prompt.append("2. 不修改 Examples 的測試值，不修改路徑\n");
-        prompt.append("3. 每個 Scenario 只能使用三個等價類別之一，不可混合\n");
-        prompt.append("4. 確認輸出腳本涵蓋【Swagger 端點覆蓋提醒】中列出的所有端點，不得遺漏\n");
-        prompt.append("5. 移除任何重複的測試案例（相同端點 + 相同輸入 + 相同斷言類別視為重複）\n");
-        prompt.append("6. 只回傳完整 Karate feature 腳本，不加任何解釋\n");
+        prompt.append(PromptLibrary.get("karate/runtime_repair", "part20"));
 
         try {
             ChatResponse response = chatModel.call(new Prompt(prompt.toString()));
-            String cleaned = cleanLLMOutput(response.getResult().getOutput().getText());
-            return cleaned.isEmpty() ? content : cleaned;
+            String raw = response.getResult().getOutput().getText();
+            String cleaned = extractKarateFromLlmResponse(raw);
+            if (cleaned.isEmpty()) cleaned = cleanLLMOutput(raw);
+            if (!repairIsUsable(content, cleaned)) {
+                System.out.println("   LLM 回傳的腳本不完整（可能被截斷或少了 Scenario），不採用");
+                return content;
+            }
+            return cleaned;
         } catch (Exception e) {
             System.err.println("   動態驗證問題修正失敗: " + e.getMessage());
             return content;
@@ -723,7 +1552,7 @@ public class KarateGeneratorGPT {
         String background = "\n  Background:\n    * url '" + serverUrl + "'\n";
         String result = featureContent.replaceFirst(
                 "(Feature:[^\n]*\n)",
-                "$1" + background
+                "$1" + Matcher.quoteReplacement(background)
         );
         System.out.println("   已注入 Background: * url '" + serverUrl + "'");
         return result;
@@ -817,7 +1646,7 @@ public class KarateGeneratorGPT {
                                List<KarataSyntaxDetector.Problem> syntaxProblems,
                                List<SwaggerBasedValidator.ValidationIssue> swaggerIssues,
                                String swaggerContent, String customPrompt) {
-        System.out.println("  步驟 5-1：收集有問題的 Scenario");
+        System.out.println("  [STEP 5-1] [A] Collect failed scenarios");
         Set<String> errorScenarioNames = new HashSet<>();
         syntaxProblems.forEach(p -> errorScenarioNames.add(p.scenarioName));
         swaggerIssues.forEach(i -> errorScenarioNames.add(i.scenarioName));
@@ -827,7 +1656,7 @@ public class KarateGeneratorGPT {
             return content;
         }
 
-        System.out.println("  步驟 5-2：分離 Scenarios");
+        System.out.println("  [STEP 5-2] [A] Split scenarios");
         List<ScenarioExtractor.Scenario> all = scenarioExtractor.parseScenarios(content);
 
         Map<String, String> correctMap = new LinkedHashMap<>();
@@ -856,7 +1685,7 @@ public class KarateGeneratorGPT {
         String featureLine = scenarioExtractor.extractFeatureLine(content);
 
         // ── 印出各 errorScenario 的原始 Examples 行數（方便 debug）──────────
-        System.out.println("  步驟 5-3：LLM 修正錯誤的 Scenarios（保留 Examples 行數）");
+        System.out.println("  [STEP 5-3] [A] Repair failed scenarios with LLM (keep Examples rows)");
         errorMap.forEach((name, body) -> {
             // 計算真正的 data rows（排掉 header）
             String[] lines = body.split("\\R");
@@ -869,11 +1698,13 @@ public class KarateGeneratorGPT {
                     if (t.startsWith("|")) { if (!hdr) { hdr = true; } else { dataRows++; } }
                 }
             }
-            System.out.printf("     原始 Examples 資料行數 - '%s'：%d 行%n", name, dataRows);
+            if (LogRouter.VERBOSE) System.out.printf("     原始 Examples 資料行數 - '%s'：%d 行%n", name, dataRows);
         });
 
+        List<String> originalOrder = new ArrayList<>();
+        all.forEach(s -> originalOrder.add(s.getName()));
         String fixedBody = scenarioLlmFixer.fixProblematicScenarios(
-                correctMap, errorMap, problemsByScenario, swaggerContent, background);
+                correctMap, errorMap, problemsByScenario, swaggerContent, background, originalOrder);
 
         // ── 縮水警告：若修正後內容大幅減少，印出警告並嘗試 fallback ─────────
         int originalLen = content.length();
@@ -889,50 +1720,10 @@ public class KarateGeneratorGPT {
                     originalLen, fixedLen, shrinkRatio * 100);
         }
 
-        System.out.println("  步驟 5-4：補回 Feature: 宣告");
+        System.out.println("  [STEP 5-4] [A] Restore Feature line");
         if (fixedBody.trim().startsWith("Feature:")) return fixedBody;
         return (featureLine != null && !featureLine.trim().isEmpty()
                 ? featureLine + "\n" : "") + fixedBody;
-    }
-
-    // ════════════════════════════════════════════════════════════════════════
-    // 原有驗證流程
-    // ════════════════════════════════════════════════════════════════════════
-
-    private String processContentWithVerification(List<FileData> fileDataList, String initialContent,
-                                                  String customPrompt, String verificationMode) {
-        switch (verificationMode.toLowerCase()) {
-            case "none":          return initialContent;
-            case "light":         return performLightVerification(initialContent);
-            case "quick":         return performQuickVerification(initialContent);
-            case "standard":      return performStandardVerification(fileDataList, initialContent, customPrompt);
-            case "comprehensive": return performComprehensiveVerification(fileDataList, initialContent, customPrompt);
-            default:              return performLightVerification(initialContent);
-        }
-    }
-
-    private String performLightVerification(String content) {
-        KarateScriptFixer.FixResult fr = scriptFixer.fixKarateScript(content);
-        return (fr.isSuccess() && fr.getFixCount() > 0) ? fr.getFixedContent() : content;
-    }
-
-    private String performQuickVerification(String content) {
-        verificationService.performPhase1Validation(content);
-        return content;
-    }
-
-    private String performStandardVerification(List<FileData> fileDataList,
-                                               String content, String customPrompt) {
-        verificationService.performPhase1Validation(content);
-        KarateScriptFixer.FixResult fr = scriptFixer.fixKarateScript(content);
-        return (fr.isSuccess() && fr.getFixCount() > 0) ? fr.getFixedContent() : content;
-    }
-
-    private String performComprehensiveVerification(List<FileData> fileDataList,
-                                                    String content, String customPrompt) {
-        verificationService.performPhase1Validation(content);
-        verificationService.performComprehensiveVerification(content, fileDataList, customPrompt, null);
-        return content;
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -960,18 +1751,9 @@ public class KarateGeneratorGPT {
         return results;
     }
 
-    public void executeSimplified(String mode, List<FileData> fileDataList,
-                                  String customPrompt) throws Exception {
-        execute(mode, fileDataList, customPrompt, "none");
-    }
-
-    public void executeSimplified(String mode, List<FileData> fileDataList) throws Exception {
-        executeSimplified(mode, fileDataList, null);
-    }
-
     public VersionManager getVersionManager() {
-        initializeVersionManager();
-        return versionManager;
+        RunContext c = lastCtx;
+        return c != null ? c.versions : new VersionManager();
     }
 
     @Deprecated
@@ -1042,7 +1824,7 @@ public class KarateGeneratorGPT {
 
         // ✅ 修正A：多個候選檔案時，不要直接用清單裡第一個符合的（可能是不完整的小檔案），
         //          改成挑「路徑定義數量最多」的那份，數量相同時挑內容較長者。
-        Pattern pathKeyPattern = Pattern.compile("['\"]?(/[a-zA-Z0-9/_{}\\-.~%+]*)['\"]?\\s*:");
+        Pattern pathKeyPattern = Pattern.compile("(?<![\\w/.\\-])['\"]?(/[a-zA-Z0-9/_{}\\-.~%+]*)['\"]?\\s*:");
         FileData best = null;
         int bestScore = -1;
         for (FileData file : candidates) {
@@ -1065,135 +1847,13 @@ public class KarateGeneratorGPT {
         return best.getContent();
     }
 
-    private String generateInitialContent(String mode, List<FileData> fileDataList,
+    private String generateInitialContent(RunContext ctx, String mode, List<FileData> fileDataList,
                                           String customPrompt) throws Exception {
         String mainPrompt    = loadPromptForMode(mode);
 
         // ── 在主 prompt 最前面注入「正向/負向判斷 + 全集斷言」強制規則 ──────────
         String assertionRules =
-                "【Karate 測試生成最高優先規則 — 必須在生成每個 Scenario 前先執行】\n\n" +
-
-                        "═══ 三種合法的全集斷言（絕對禁止混合）═══\n\n" +
-                        "① 正向（合法輸入，預期 API 成功處理）：\n" +
-                        "  Then match [200, 201, 202, 204] contains responseStatus\n\n" +
-                        "② 4xx 負向（用戶端錯誤：不存在的資源、格式錯誤、未授權）：\n" +
-                        "  Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n\n" +
-                        "③ 5xx 負向（伺服器錯誤：服務崩潰、第三方依賴失敗）：\n" +
-                        "  Then match [500, 502, 503] contains responseStatus\n\n" +
-                        "❌ 嚴格禁止 4xx 和 5xx 出現在同一個 match 清單\n" +
-                        "❌ 嚴格禁止 2xx 和 4xx/5xx 出現在同一個 match 清單\n" +
-                        "❌ 禁止 Then status 200 / Then status 400（單一 code）\n" +
-                        "❌ 禁止 match [200] / match [400, 404]（部分集合）\n" +
-                        "❌ 禁止 match [200, 400, 404]（混合正負向）\n" +
-                        "❌ 禁止 expectedStatus 欄位 / Then status <expectedStatus>\n" +
-                        "❌ 禁止把正向和負向 Examples 放在同一個 Outline\n\n" +
-
-                        "═══ 【關鍵規則】完全無參數的端點禁止生成負向 Scenario ═══\n\n" +
-                        "如果 endpoint 完全沒有任何參數（path 沒有 {param} 佔位符，也沒有 query / header / body 參數），例如：\n" +
-                        "  GET /system/health    ← 固定路徑，沒有參數\n" +
-                        "  GET /system/version    ← 固定路徑，沒有參數\n" +
-                        "→ 這些端點只能有「1 個」正向 Scenario，完全禁止生成負向 Scenario，也禁止重複生成多個內容相同的正向 Scenario。\n" +
-                        "   原因：沒有可以傳入錯誤值的參數，負向測試沒有意義；也沒有不同的輸入組合可變化，重複生成沒有意義。\n" +
-                        "→ 且必須用普通 Scenario（不是 Scenario Outline），不加 Examples 表格。\n" +
-                        "→ 此規則優先權高於下方【每個端點的 Scenario 數量與分配】規則：下方的「5 個 2xx + 5 個 4xx」只適用於『有參數』的端點，完全無參數的端點不適用，永遠只生成 1 個正向 Scenario。\n\n" +
-                        "❌ 禁止：為完全無參數的端點生成任何 4xx 或 5xx 負向 Scenario\n" +
-                        "❌ 禁止：為完全無參數的端點生成 Scenario Outline + dummy Examples 欄位\n" +
-                        "❌ 禁止：為完全無參數的端點重複生成多個正向 Scenario（1 個就好，不要為了湊數量重複）\n\n" +
-
-                        "═══ 【強制規則】每個「有參數」端點的 Scenario 數量與分配 ═══\n\n" +
-                        "⚠️ 本規則只適用於『有參數』的端點（path / query / header / body 任一種有參數即算）。\n" +
-                        "   完全無參數的端點請套用上一條規則：只生成 1 個正向 Scenario，不要套用以下的數量規則。\n\n" +
-                        "以「端點（Endpoint）」為基準，從整體商務邏輯與參數組合的角度出發，\n" +
-                        "不要針對單一參數做機械式的重複生成。\n\n" +
-                        "下面的數量規則對所有『有參數』端點一視同仁，不管稍後【端點測試策略】段落把\n" +
-                        "它分類成「可等價劃分」還是「無約束/列舉覆蓋」都一樣 —— 那段只是告訴你「怎麼挑值」\n" +
-                        "（有約束就用合法邊界值 vs 違反約束的值；沒約束就用代表性值 vs 明顯無效的值），\n" +
-                        "不影響這裡規定的數量，兩種情況都一樣要 5 正 5 負，沒有例外。\n\n" +
-                        "每個「有參數」的端點總案例數量控制在 10 個左右，HTTP Status 分配如下（嚴格執行）：\n" +
-                        "  ✅ 5 個 2xx 系列（正向案例）：\n" +
-                        "     涵蓋基本成功路徑、選填參數組合、以及不同的業務成功情境\n" +
-                        "  ✅ 5 個 4xx 系列（反向/邊界案例）：\n" +
-                        "     涵蓋參數型態錯誤、缺失必填項、邊界值越界、邏輯衝突\n\n" +
-                        "❌ 禁止只生成正向就停止，每個有參數的端點都必須同時有 2xx 和 4xx 案例，各至少 5 個\n" +
-                        "❌ 禁止針對同一端點的同一參數機械式重複生成相似案例\n" +
-                        "5xx 負向只在有充分理由相信伺服器會崩潰時才生成，大多數端點不需要。\n\n" +
-
-                        "═══ 【關鍵規則】Examples 的值必須是合法的測試輸入，不能是狀態碼 ═══\n\n" +
-                        "Examples 表格的值必須是你要傳給 API 的參數值，例如：\n" +
-                        "  ✅ | itemId    |   → 1001, 2002, 3003（傳給路徑的資源 ID）\n" +
-                        "  ❌ | itemId    |   → 500, 502, 503（這些是 HTTP 狀態碼，不是資源 ID！）\n" +
-                        "  ❌ | itemId    |   → 400, 401, 404（這些是 HTTP 狀態碼，不是資源 ID！）\n" +
-                        "禁止把 HTTP 狀態碼（200、400、404、500 等）當作路徑參數值放入 Examples。\n\n" +
-
-                        "═══ STEP 1：哪些值可以放 4xx 負向（嚴格限定）═══\n\n" +
-                        "只有同時符合以下兩個條件才放 4xx 負向：\n" +
-                        "  條件 A：Swagger 明確定義了約束（enum / minimum / maximum / required: true）\n" +
-                        "  條件 B：測試值明確違反該約束\n\n" +
-                        "4xx 負向範例（必須符合 A+B）：\n" +
-                        "  path 參數 required + enum [US, DE, JP] → 傳入 XX、999 → 4xx 負向 ✅\n" +
-                        "  path 參數 required + minimum=1, maximum=9999 → 傳入 99999 → 4xx 負向 ✅\n" +
-                        "  path 參數 required + type: integer → 傳入 abcd → 4xx 負向 ✅\n\n" +
-                        "正向範例（不確定一律放正向）：\n" +
-                        "  可選 query param（required: false）超出範圍 → 不確定 → 放正向 ✅\n" +
-                        "  Swagger 無 enum 的字串參數（type: string only）→ 不確定 → 放正向 ✅\n\n" +
-                        "⚠️ 不確定 → 放正向（比放錯負向安全，API 不驗證時仍 200 = 測試通過）\n\n" +
-
-                        "═══ STEP 2：先寫名稱，再依名稱決定斷言 ═══\n\n" +
-                        "  4xx 負向 Scenario 名稱含：invalid、negative、error、fail、below、above、not conforming\n" +
-                        "  5xx 負向 Scenario 名稱含：server error、5xx\n" +
-                        "  正向 Scenario 名稱含：valid、positive、success\n\n" +
-                        "  名稱含 invalid → 必須用 ② 4xx 全集，Examples 只放 STEP 1 確認可負向的值\n" +
-                        "  名稱含 valid → 必須用 ① 正向全集，Examples 放確認有效的值\n" +
-                        "  名稱含 server error → 必須用 ③ 5xx 全集（僅在明確有 5xx 情境時才生成）\n\n" +
-
-                        "═══ Examples 值的強制規定（適用所有 API）═══\n\n" +
-                        "✅ Examples 值必須是純英文字母/數字字串，可以組成合法的 URL path segment\n" +
-                        "❌ 禁止：''（空字串）、!@#$%（特殊符號）、任何 JS 運算式\n" +
-                        "❌ 禁止：單引號包裹的值（'hound' 應寫為 hound）\n" +
-                        "❌ 禁止：把 HTTP 狀態碼當作測試輸入值（500、502、503、400、404 等）\n" +
-                        "✅ 超長字串直接拼英文：averylongstringexceedingnormallimitfortest\n\n" +
-
-                        "═══ 範例（可用於任何 API，不限特定服務）═══\n\n" +
-                        "✅ 固定路徑端點（無參數）— 只有一個正向 Scenario：\n" +
-                        "  Scenario: List all resources with valid request\n" +
-                        "    Given path '/resources/list/all'\n" +
-                        "    When method get\n" +
-                        "    Then match [200, 201, 202, 204] contains responseStatus\n\n" +
-                        "✅ 有路徑參數端點 — 正向 Outline：\n" +
-                        "  Scenario Outline: Get resource with valid inputs\n" +
-                        "    Given path '/api/v1/<resource>'\n" +
-                        "    When method get\n" +
-                        "    Then match [200, 201, 202, 204] contains responseStatus\n" +
-                        "    Examples:\n" +
-                        "      | resource |\n" +
-                        "      | value1   |\n" +
-                        "      | value2   |\n\n" +
-                        "✅ 有路徑參數端點 — 4xx 負向 Outline：\n" +
-                        "  Scenario Outline: Get resource with invalid inputs\n" +
-                        "    Given path '/api/v1/<resource>'\n" +
-                        "    When method get\n" +
-                        "    Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n" +
-                        "    Examples:\n" +
-                        "      | resource |\n" +
-                        "      | invalid1 |\n" +
-                        "      | invalid2 |\n\n" +
-                        "===============================================================\n\n" +
-
-
-                        "═══ 【格式規則】Karate 語法必須完全正確，否則執行時會 ReferenceError ═══\n\n" +
-                        "① Scenario Outline path 步驟中的參數佔位符必須用 <param> 內嵌在字串中：\n" +
-                        "  ✅ 正確：Given path '/api/v1/items/<itemId>'\n" +
-                        "  ✅ 正確：Given path '/api/v1/orders/<orderId>/items/<itemId>'\n" +
-                        "  ❌ 錯誤：Given path '/api/v1/items', itemId   ← 逗號分隔方式不用\n" +
-                        "  ❌ 錯誤：Given path '/api/v1/items' + itemId  ← 禁止字串串接\n" +
-                        "  ❌ 錯誤：Given path '/api/v1/items', '<itemId>'  ← 引號包裹佔位符\n\n" +
-                        "② param / header 的值若是字串常量，必須加單引號：\n" +
-                        "  ✅ 正確：And param status = 'available'\n" +
-                        "  ❌ 錯誤：And param status = available           ← 裸字詞會 ReferenceError\n\n" +
-                        "③ Examples 表格欄位名稱不加引號，欄位值不加引號：\n" +
-                        "  ✅ 正確：| itemId | 1001 |\n" +
-                        "  ❌ 錯誤：| 'itemId' | '1001' |\n\n" +
-                        "===============================================================\n\n";
+                PromptLibrary.get("karate/generation", "part01");
         // ── 注入端點測試策略（EP vs 列舉覆蓋）──────────────────────────────
         // ✅ 重新啟用：可以做等價劃分就用等價劃分挑值，不能做等價劃分（無約束）的
         //    端點也一樣要 5 正 5 負，只是改用「明顯無效值」的方式湊出負向案例。
@@ -1218,7 +1878,7 @@ public class KarateGeneratorGPT {
                             .filter(s -> s.strategy == SwaggerConstraintAnalyzer.Strategy.NO_PARAMS).count()
                             + ")");
                     for (SwaggerConstraintAnalyzer.EndpointStrategy s : strategies.values()) {
-                        System.out.println("      - " + s.endpointKey + " → " + s.strategy + " | " + s.rationale);
+                        if (LogRouter.VERBOSE) System.out.println("      - " + s.endpointKey + " → " + s.strategy + " | " + s.rationale);
                     }
                 }
             }
@@ -1228,17 +1888,15 @@ public class KarateGeneratorGPT {
 
         // 注入端點強制覆蓋清單（來自步驟 1 的 regex 分析結果）
         String endpointListPrompt = "";
-        if (regexAnalysisResult != null && !regexAnalysisResult.getOperations().isEmpty()) {
+        if (ctx.regexAnalysis != null && !ctx.regexAnalysis.getOperations().isEmpty()) {
             StringBuilder epSb = new StringBuilder();
-            epSb.append("═══ 【強制覆蓋清單】以下每個端點都必須出現在生成的 Karate 腳本中 ═══\n\n");
-            epSb.append("你必須為下列每個端點生成 Scenario，不得遺漏任何一個：\n");
-            for (ApiOperationExtractor.ApiOperation op : regexAnalysisResult.getOperations()) {
-                epSb.append("  - ").append(op.toString()).append("\n");
+            epSb.append(PromptLibrary.get("karate/generation", "part02"));
+            for (ApiOperationExtractor.ApiOperation op : ctx.regexAnalysis.getOperations()) {
+                epSb.append(PromptLibrary.render("karate/generation", "part03", "value1", op.toString()));
             }
-            epSb.append("\n生成完畢後請自我檢查：每個「有參數」的端點是否都有對應的 2xx 和 4xx Scenario？" +
-                    "完全無參數的端點是否都只有 1 個正向 Scenario（沒有多個重複、沒有 4xx）？\n\n");
+            epSb.append(PromptLibrary.get("karate/generation", "part04"));
             endpointListPrompt = epSb.toString();
-            System.out.println("   [端點清單] 注入 " + regexAnalysisResult.getOperations().size() + " 個端點至 prompt");
+            System.out.println("   [端點清單] 注入 " + ctx.regexAnalysis.getOperations().size() + " 個端點至 prompt");
         }
 
         String combinedPrompt = fewShotManager.buildCompletePrompt(
@@ -1262,7 +1920,7 @@ public class KarateGeneratorGPT {
 
     private String extractKarateFromLlmResponse(String response) {
         if (response == null || response.trim().isEmpty()) return "";
-        Matcher m = Pattern.compile("```(?:karate|feature)\\s*\\n(.*?)```",
+        Matcher m = Pattern.compile("```(?:karate|feature|gherkin)?[ \\t]*\\r?\\n(.*?)```",
                 Pattern.DOTALL).matcher(response);
         if (m.find()) {
             String ext = m.group(1).trim();
@@ -1276,8 +1934,14 @@ public class KarateGeneratorGPT {
         if (fm.find()) {
             String[] lines = fm.group(1).split("\n");
             List<String> valid = new ArrayList<>();
+            boolean inDocString = false;    // """ 區塊（例如 POST 的 request body）裡每一行都要留著
             for (int i = 0; i < lines.length; i++) {
-                if (VALID_KARATE_LINE.matcher(lines[i]).find()) { valid.add(lines[i]); continue; }
+                if (lines[i].trim().startsWith("\"\"\"")) {
+                    inDocString = !inDocString;
+                    valid.add(lines[i]);
+                    continue;
+                }
+                if (inDocString || VALID_KARATE_LINE.matcher(lines[i]).find()) { valid.add(lines[i]); continue; }
                 boolean more = false;
                 for (int j = i + 1; j < lines.length; j++) {
                     if (lines[j].trim().startsWith("Scenario") ||
@@ -1322,33 +1986,22 @@ public class KarateGeneratorGPT {
         }
     }
 
-    private void saveContentWithMetadata(String content, List<FileData> fileDataList,
-                                         String customPrompt, String verificationMode) {
+    /** 存檔前的清理（只動格式，不改 Stage 2 依實際回應驗證過的斷言）；回傳實際寫出的內容。 */
+    private String saveContentWithMetadata(RunContext ctx, String content, List<FileData> fileDataList,
+                                           String customPrompt) {
         System.out.println("\n[SAVE] Pre-save processing...");
-        String extracted = extractKarateFromLlmResponse(content);
-        if (extracted.isEmpty()) extracted = content;
+        String extracted = content;
 
         // Fix 1: quote param placeholder values (prevent JS subtraction errors)
         extracted = quoteParamPlaceholders(extracted);
-        // Fix 2: invalid-input scenarios must use 4xx, not 5xx
-        extracted = fixClientInputAssertions(extracted);
-        // Fix 3: correct reversed name-assertion pairs
-        extracted = fixNameAssertionMismatch(extracted);
-        // Fix A: correct year column containing YYYY-MM-DD / YYYY-MM
-        extracted = fixYearColumnFormat(extracted);
         // Fix B: remove Scenarios whose path does not exist in the Swagger spec
         String swaggerForSave = extractSwaggerContent(fileDataList, true);
         // v7.6 新增：存檔前第二道防線，補上仍然缺少 Given path 的 Scenario（避免中途修正把 path 弄丟）
         extracted = ensureScenarioPathsExist(extracted, swaggerForSave);
         extracted = removeNonExistentEndpointScenarios(extracted, swaggerForSave);
+        extracted = ScenarioCleaner.deduplicateAndValidateScenarios(extracted, false);
 
-        // Order matters:
-        //   1. deduplicateAndValidateScenarios
-        //   2. KarateScriptFixer  (may expand partial 4xx lists into mixed full set)
-        //   3. splitMixedStatusAssertions  (MUST run after Fixer)
-        extracted = deduplicateAndValidateScenarios(extracted);
-
-        KarateScriptFixer.FixResult fr = scriptFixer.fixKarateScript(extracted);
+        KarateScriptFixer.FixResult fr = scriptFixer.fixFormatOnly(extracted);
         String afterFixer = fr.isSuccess() ? fr.getFixedContent() : extracted;
         if (fr.isSuccess() && fr.getFixCount() > 0) {
             System.out.println("[SAVE] Fixer applied: " + fr.getFixCount() + " fix(es)");
@@ -1356,18 +2009,69 @@ public class KarateGeneratorGPT {
                     .forEach(f -> System.out.println("       - " + f));
         }
 
-        String afterSplit = splitMixedStatusAssertions(afterFixer);
+        String afterSplit = ScenarioCleaner.splitMixedStatusAssertions(afterFixer);
 
         // Fix C: annotate # API_BUG on invalid-input scenarios returning 5xx
         //        (runs after deterministic assertion fix has already changed assertions to 5xx)
-        HttpProbeValidator.ProbeReport saveProbeReport = httpProbeValidator.probe(afterSplit);
-        List<HttpProbeValidator.ProbeResult> saveMismatches = saveProbeReport.mismatches.stream()
-                .filter(r -> r.url == null || (!r.url.contains("<") && !r.url.contains("''")))
-                .collect(java.util.stream.Collectors.toList());
+        // Stage 2 已經探測過同一份內容（存檔前的清理只動格式），直接沿用結果，不再重跑一次 Karate
+        List<HttpProbeValidator.ProbeResult> saveMismatches;
+        if (ctx.lastProbeMismatches != null) {
+            saveMismatches = ctx.lastProbeMismatches;
+            System.out.println("[SAVE] 沿用 Stage 2 的探測結果（不重跑 Karate）：mismatch " + saveMismatches.size() + " 個");
+        } else {
+            HttpProbeValidator.ProbeReport saveProbeReport = runProbe(ctx, afterSplit);
+            saveMismatches = realMismatches(saveProbeReport);
+        }
         String finalContent = annotateApiBugScenarios(afterSplit, saveMismatches);
+        finalContent = gradeCases(ctx, finalContent, swaggerForSave);
+        reportFailureSuspects(ctx);
 
         System.out.println("[SAVE] Writing file...");
         saveKarateFileDirectly(finalContent, customPrompt);
+        return finalContent;
+    }
+
+    /** Feature 下面加註解：這份腳本測了哪些參數依賴（IDL 寫法）、從哪裡來、驗證結果，使用者 review 時看得到。 */
+    static String withDependencyNotes(String content, List<Map<String, Object>> deps) {
+        if (content == null || deps == null || deps.isEmpty() || content.contains("# 參數依賴：")) return content;
+        Matcher m = Pattern.compile("(?m)^Feature:.*$").matcher(content);
+        if (!m.find()) return content;
+        String eol = content.contains("\r\n") ? "\r\n" : "\n";
+        StringBuilder notes = new StringBuilder(eol + "  # 參數依賴：");
+        for (Map<String, Object> d : deps)
+            notes.append(eol).append("  #   ").append(d.get("endpoint")).append("  ").append(d.get("rule"))
+                    .append("（").append(d.get("source")).append("，").append(d.get("status")).append("）");
+        return content.substring(0, m.end()) + notes + content.substring(m.end());
+    }
+
+    /** 比對最後一次執行裡失敗和通過的列，列出可疑的值（Pairwise 一列換好幾個值，一列失敗看不出是哪個）。 */
+    private void reportFailureSuspects(RunContext ctx) {
+        try {
+            List<String> lines = FailureSuspects.analyze(FailureSuspects.fromRecords(ctx.lastRecords));
+            if (lines.isEmpty()) return;
+            System.out.println("[SAVE] 失敗列比對（可疑的值）：");
+            lines.forEach(l -> System.out.println("  " + l));
+            ctx.metrics.put("failureSuspects", "lines", lines);
+        } catch (Exception e) {
+            System.out.println("[SAVE] 失敗列比對失敗：" + e);
+        }
+    }
+
+    /** 案例分成重要、中等、次要：每個等級一個加標籤的 Examples 區塊，重要的先跑，也加 @regression。 */
+    private String gradeCases(RunContext ctx, String content, String swaggerContent) {
+        if (!levelsEnabled || swaggerContent == null || swaggerContent.isEmpty()) return content;
+        try {
+            SwaggerSpec spec = SwaggerSpec.parse(swaggerContent).withConfirmed(ctx.confirmedParams);
+            CaseLevels.Result r = CaseLevels.apply(content, spec, ctx.verifiedParams, ctx.paramBases, ctx.lastRecords);
+            System.out.println("[SAVE] 案例分級：" + r.counts());
+            ctx.metrics.put("levels", "counts", r.counts().entrySet().stream()
+                    .collect(java.util.stream.Collectors.toMap(e -> e.getKey().name(), Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new)));
+            return withDependencyNotes(r.content(), ctx.dependencyChecks);
+        } catch (Exception e) {
+            System.out.println("[SAVE] 案例分級失敗，不分級：" + e);
+            ctx.metrics.put("levels", "error", String.valueOf(e));
+            return content;
+        }
     }
 
     private void saveKarateFileDirectly(String content, String customPrompt) {
@@ -1394,38 +2098,12 @@ public class KarateGeneratorGPT {
         }
     }
 
-    /**
-     * 讀取 output/karate/ 目錄下最新產出的 .feature 檔案內容，
-     * 供覆蓋率分析使用（確保分析的是實際寫入磁碟的最終版本）。
-     */
-    private String readLatestKarateOutput() {
-        try {
-            Path outputDir = Paths.get(karateSaver.getConfig().getOutputDirectory());
-            if (!Files.exists(outputDir)) return null;
-            return Files.list(outputDir)
-                    .filter(p -> p.toString().endsWith(".feature"))
-                    .max(java.util.Comparator.comparingLong(p -> {
-                        try { return Files.getLastModifiedTime(p).toMillis(); }
-                        catch (Exception ex) { return 0L; }
-                    }))
-                    .map(p -> {
-                        try { return Files.readString(p, StandardCharsets.UTF_8); }
-                        catch (Exception ex) { return null; }
-                    })
-                    .orElse(null);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     private void displayCompletionSummary(long totalTime, String customPrompt,
-                                          String verificationMode,
                                           KarateCoverageReporter.CoverageReport coverageReport) {
         System.out.println("\n" + "=".repeat(80));
         System.out.println(" 處理完成！");
         System.out.println("    總耗時    : " + totalTime + " ms");
         System.out.println("    檔案保存位置: " + karateSaver.getConfig().getOutputDirectory() + "/");
-        System.out.println("    驗證模式  : " + verificationMode.toUpperCase());
 
         // ── 端點覆蓋率摘要 ──────────────────────────────────────────────
         if (coverageReport != null && coverageReport.totalCount() > 0) {
@@ -1438,10 +2116,8 @@ public class KarateGeneratorGPT {
 
             if (!coverageReport.coveredEndpoints.isEmpty()) {
                 System.out.println();
-                System.out.println("    ✅ 已覆蓋端點：");
-                for (String ep : coverageReport.coveredEndpoints) {
-                    System.out.println("       ✔  " + ep);
-                }
+                if (LogRouter.VERBOSE) System.out.println("    ✅ 已覆蓋端點：");
+                if (LogRouter.VERBOSE) coverageReport.coveredEndpoints.forEach(ep -> System.out.println("       ✔  " + ep));
             }
 
             if (!coverageReport.missingEndpoints.isEmpty()) {
@@ -1463,7 +2139,7 @@ public class KarateGeneratorGPT {
 
     /**
      * Attempts to fetch real valid values from a list/enum API endpoint mentioned
-     * in the enriched prompt (e.g. /breeds/list/all for dog breeds).
+     * in the enriched prompt (e.g. /resources/list for this API).
      *
      * Looks for any URL path segment containing "list", "all", or "enum" in the
      * enriched prompt. If found and the path has no parameters, sends a GET request
@@ -1515,89 +2191,6 @@ public class KarateGeneratorGPT {
     }
 
     // ════════════════════════════════════════════════════════════════════════
-    // Stage 2：推送 Scenario 勾選清單到前端
-    // ════════════════════════════════════════════════════════════════════════
-
-    /**
-     * 把 HTTP 探測結果轉成前端可渲染的 Scenario 清單 JSON，
-     * 推送到 CHECKLIST_MESSAGE_STORE，前端輪詢 /checklist/{sessionId} 取得。
-     *
-     * JSON 格式（陣列）：
-     *   [ { "name": "Scenario名稱", "pass": true/false, "issue": "錯誤說明（僅 fail 有）" }, ... ]
-     *
-     * ✅ 過濾規則（避免產生無意義的測試）：
-     *   - URL 含 '' （單引號空字串）→ 跳過，不加入清單（空值不做測試）
-     *   - URL 含 '<' （未替換的 path param）→ 標記假陽性
-     */
-    private void pushChecklistToFrontend(String karateContent,
-                                         List<HttpProbeValidator.ProbeResult> realMismatches) {
-        if (interactiveValidator == null) return;
-
-        // 收集所有 Scenario 名稱
-        List<ScenarioExtractor.Scenario> scenarios = scenarioExtractor.parseScenarios(karateContent);
-
-        // 建立 mismatch 名稱 set（用 scenarioName）
-        Map<String, String> failMap = new LinkedHashMap<>();
-        for (HttpProbeValidator.ProbeResult r : realMismatches) {
-            // ✅ 過濾空值測試（URL 含 ''）
-            if (r.url != null && r.url.contains("''")) continue;
-            if (r.scenarioName != null) {
-                failMap.put(r.scenarioName,
-                        String.format("[HTTP] %s %s → 斷言 %s，實際 %d",
-                                r.method, r.url, r.assertedCodes, r.actualStatusCode));
-            }
-        }
-
-        // 組合 JSON 字串（手動拼接，避免引入 Jackson 依賴）
-        StringBuilder json = new StringBuilder("[");
-        for (int i = 0; i < scenarios.size(); i++) {
-            ScenarioExtractor.Scenario s = scenarios.get(i);
-            String name  = s.getName();
-            boolean pass = !failMap.containsKey(name);
-            String issue = pass ? "" : failMap.get(name);
-
-            json.append("{")
-                    .append("\"name\":\"").append(escapeJson(name)).append("\",")
-                    .append("\"pass\":").append(pass).append(",")
-                    .append("\"issue\":\"").append(escapeJson(issue)).append("\"")
-                    .append("}");
-            if (i < scenarios.size() - 1) json.append(",");
-        }
-        json.append("]");
-
-        // 推送到 CHECKLIST_MESSAGE_STORE
-        String message = "CHECKLIST|" + json;
-        interactiveValidator.pushChecklistMessage(execSessionId, message);
-        System.out.println(String.format(
-                "  [Checklist] 已推送 %d 個 Scenario（%d 失敗）到前端",
-                scenarios.size(), failMap.size()));
-    }
-
-    /**
-     * 等待前端提交勾選結果（最多等 300 秒）。
-     * 前端提交後，結果存在 CHECKLIST_SELECTION 訊息中。
-     */
-    private void waitForChecklistSelection(String sessionId) {
-        System.out.println("\n 步驟 P4：等待使用者勾選需要 AI 修復的 Scenario...");
-        System.out.println("  [Wait] 等待使用者勾選（最多 300 秒）...");
-
-        long deadline = System.currentTimeMillis() + 300_000L;
-        while (System.currentTimeMillis() < deadline) {
-            String result = interactiveValidator.pollChecklistAnswer(sessionId);
-            if (result != null) {
-                System.out.println("  [Checklist] 使用者已勾選，繼續 AI 修復流程");
-                return;
-            }
-            try { Thread.sleep(2000); } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
-        System.out.println("  [Timeout] 使用者未回應，保留預設勾選（所有失敗項目）");
-    }
-
-
-    // ════════════════════════════════════════════════════════════════════════
     // Fix 1: Quote param placeholder values to prevent JS evaluation errors
     // ════════════════════════════════════════════════════════════════════════
 
@@ -1642,7 +2235,7 @@ public class KarateGeneratorGPT {
 
     private String fixClientInputAssertions(String content) {
         if (content == null || content.isEmpty()) return content;
-        final String N4XX = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        final String N4XX = "match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus";
         final String N5XX_PATTERN = "match [500, 502, 503] contains responseStatus";
         String[] lines = content.split("\n");
         StringBuilder out = new StringBuilder();
@@ -1684,7 +2277,7 @@ public class KarateGeneratorGPT {
     private String fixNameAssertionMismatch(String content) {
         if (content == null || content.isEmpty()) return content;
         final String POS  = "match [200, 201, 202, 204] contains responseStatus";
-        final String N4XX = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
+        final String N4XX = "match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus";
         String[] lines = content.split("\n");
         StringBuilder out = new StringBuilder();
         String lastScenarioName = "";
@@ -1702,8 +2295,7 @@ public class KarateGeneratorGPT {
                         || trimmed.contains("503");
                 boolean nameImpliesPositive =
                         lastScenarioName.contains(" valid ") || lastScenarioName.endsWith(" valid")
-                                || lastScenarioName.contains("valid input") || lastScenarioName.contains("valid year")
-                                || lastScenarioName.contains("valid country") || lastScenarioName.contains("valid request")
+                                || lastScenarioName.contains("valid input") || lastScenarioName.contains("valid request")
                                 || lastScenarioName.contains("successful") || lastScenarioName.contains("positive");
                 boolean nameImpliesNegative =
                         lastScenarioName.contains("invalid") || lastScenarioName.contains("incorrect")
@@ -1731,58 +2323,6 @@ public class KarateGeneratorGPT {
         }
         if (fixed > 0)
             System.out.println("[NAME-FIX] Total reversed assertions corrected: " + fixed);
-        return out.toString();
-    }
-
-    // ════════════════════════════════════════════════════════════════════════
-    // Fix A: Correct year column containing YYYY-MM-DD / YYYY-MM format
-    // ════════════════════════════════════════════════════════════════════════
-
-    private String fixYearColumnFormat(String content) {
-        if (content == null || content.isEmpty()) return content;
-        String[] lines = content.split("\n");
-        StringBuilder out = new StringBuilder();
-        boolean inExamples = false;
-        boolean headerParsed = false;
-        List<Integer> yearColIndices = new ArrayList<>();
-        int fixed = 0;
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.equals("Examples:") || trimmed.startsWith("Examples:")) {
-                inExamples = true; headerParsed = false; yearColIndices.clear();
-                out.append(line).append("\n"); continue;
-            }
-            if (inExamples && !trimmed.startsWith("|") && !trimmed.isEmpty()) {
-                inExamples = false; headerParsed = false; yearColIndices.clear();
-            }
-            if (inExamples && trimmed.startsWith("|")) {
-                String[] cells = trimmed.split("\\|", -1);
-                if (!headerParsed) {
-                    headerParsed = true;
-                    for (int i = 1; i < cells.length; i++)
-                        if (cells[i].trim().equalsIgnoreCase("year")) yearColIndices.add(i);
-                    out.append(line).append("\n"); continue;
-                }
-                if (!yearColIndices.isEmpty()) {
-                    String[] mutable = cells.clone();
-                    for (int idx : yearColIndices) {
-                        if (idx >= mutable.length) continue;
-                        String val = mutable[idx].trim();
-                        if (val.matches("\\d{4}-\\d{2}(-\\d{2})?")) {
-                            String fixedYear = val.substring(0, 4);
-                            mutable[idx] = " " + fixedYear + " ";
-                            fixed++;
-                            System.out.println("[YEAR-FIX] '" + val + "' -> '" + fixedYear + "'");
-                        }
-                    }
-                    String indent = line.substring(0, line.length() - line.stripLeading().length());
-                    out.append(indent).append(String.join("|", mutable).trim()).append("\n");
-                    continue;
-                }
-            }
-            out.append(line).append("\n");
-        }
-        if (fixed > 0) System.out.println("[YEAR-FIX] Fixed " + fixed + " year column value(s)");
         return out.toString();
     }
 
@@ -1945,119 +2485,14 @@ public class KarateGeneratorGPT {
         return blocks;
     }
 
-    // ════════════════════════════════════════════════════════════════════════
-    // Fix B: Remove Scenarios whose path does not exist in the Swagger spec
-    // ════════════════════════════════════════════════════════════════════════
 
-    private String removeNonExistentEndpointScenarios(String content, String swaggerContent) {
-        if (content == null || content.isEmpty()) return content;
-        if (swaggerContent == null || swaggerContent.isEmpty()) {
-            System.out.println("[PATH-VALID] No Swagger - skipping endpoint validation");
-            return content;
-        }
-        Set<String> swaggerPaths = extractSwaggerPaths(swaggerContent);
-        if (swaggerPaths.isEmpty()) {
-            System.out.println("[PATH-VALID] Could not parse Swagger paths - skipping");
-            return content;
-        }
-        System.out.println("[PATH-VALID] Valid Swagger paths: " + swaggerPaths.size());
-        swaggerPaths.forEach(p -> System.out.println("             • " + p));
-
-        String[] lines = content.split("\n");
-        StringBuilder out = new StringBuilder();
-        List<String> scenarioBuf = new ArrayList<>();
-        boolean inScenario = false, skipThis = false;
-        int removed = 0;
-
-        for (String line : lines) {
-            String trimmed = line.trim();
-            boolean isStart = trimmed.startsWith("Scenario:") || trimmed.startsWith("Scenario Outline:")
-                    || trimmed.matches("#\\d+");
-            if (isStart) {
-                if (inScenario) {
-                    if (!skipThis) scenarioBuf.forEach(l -> out.append(l).append("\n"));
-                    else removed++;
-                    scenarioBuf.clear();
-                }
-                inScenario = true; skipThis = false;
-                scenarioBuf.add(line); continue;
-            }
-            if (!inScenario) { out.append(line).append("\n"); continue; }
-            if (!skipThis && trimmed.startsWith("Given path")) {
-                Matcher pm = Pattern.compile("path\\s+'([^']+)'").matcher(trimmed);
-                if (!pm.find()) pm = Pattern.compile("path\\s+\"([^\"]+)\"").matcher(trimmed);
-                if (pm.find()) {
-                    String scenarioPath = pm.group(1);
-                    String normalised = scenarioPath
-                            .replaceAll("<[^>]+>", "{param}").replaceAll("\\{[^}]+\\}", "{param}");
-                    boolean matched = swaggerPaths.stream().anyMatch(sp -> {
-                        String normSp = sp.replaceAll("\\{[^}]+\\}", "{param}");
-                        return normSp.equalsIgnoreCase(normalised);
-                    });
-                    if (!matched) {
-                        skipThis = true;
-                        System.out.println("[PATH-VALID] Removing non-existent endpoint: " + scenarioPath);
-                    }
-                }
-            }
-            scenarioBuf.add(line);
-        }
-        if (inScenario && !scenarioBuf.isEmpty()) {
-            if (!skipThis) scenarioBuf.forEach(l -> out.append(l).append("\n"));
-            else removed++;
-        }
-        if (removed > 0) System.out.println("[PATH-VALID] Removed " + removed + " scenario(s) with non-existent paths");
-        return out.toString();
+    /** Swagger 的所有路徑（來源只有 SwaggerSpec 一個）。 */
+    private Set<String> extractSwaggerPaths(String swagger) {
+        return SwaggerSpec.parse(swagger).paths();
     }
 
-    private Set<String> extractSwaggerPaths(String swagger) {
-        Set<String> paths = new LinkedHashSet<>();
-        if (swagger == null || swagger.isEmpty()) return paths;
-
-        // ── JSON 格式：找到 "paths" 的值物件，然後逐一抓路徑 key ──────────────
-        // 使用更寬鬆的正則，允許 paths block 內有巢狀 {}
-        try {
-            int pathsIdx = swagger.indexOf("\"paths\"");
-            if (pathsIdx < 0) pathsIdx = swagger.indexOf("'paths'");
-            if (pathsIdx >= 0) {
-                int braceStart = swagger.indexOf('{', pathsIdx);
-                if (braceStart >= 0) {
-                    int depth = 0;
-                    int braceEnd = braceStart;
-                    for (int i = braceStart; i < swagger.length(); i++) {
-                        if (swagger.charAt(i) == '{') depth++;
-                        else if (swagger.charAt(i) == '}') {
-                            depth--;
-                            if (depth == 0) { braceEnd = i; break; }
-                        }
-                    }
-                    String block = swagger.substring(braceStart, braceEnd + 1);
-                    Matcher pathKey = Pattern.compile("\"(/[^\"]+)\"\\s*:").matcher(block);
-                    while (pathKey.find()) {
-                        String p = pathKey.group(1);
-                        // 排除非路徑的 key（如 description, summary 等）
-                        if (p.startsWith("/") && !p.contains("://")) paths.add(p);
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-
-        // ── YAML 格式 fallback ──────────────────────────────────────────────
-        if (paths.isEmpty()) {
-            boolean afterPaths = false;
-            for (String line : swagger.split("\n")) {
-                String trimmed = line.trim();
-                if (trimmed.equals("paths:")) { afterPaths = true; continue; }
-                if (!afterPaths) continue;
-                // YAML path key 是以 2 個空格縮排的 /xxx: 格式
-                Matcher m = Pattern.compile("^  (/[^:\s]+)\\s*:").matcher(line);
-                if (m.find()) paths.add(m.group(1));
-                else if (!trimmed.isEmpty() && !trimmed.startsWith("/") && !trimmed.startsWith("#")
-                        && line.matches("^[a-zA-Z].*")) break;
-            }
-        }
-
-        return paths;
+    private String removeNonExistentEndpointScenarios(String content, String swagger) {
+        return ScenarioCleaner.removeNonExistentEndpointScenarios(content, extractSwaggerPaths(swagger));
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -2120,261 +2555,6 @@ public class KarateGeneratorGPT {
         return out.toString();
     }
 
-    // ════════════════════════════════════════════════════════════════════════
-    // 保存前：分離混合斷言（4xx 和 5xx 必須在不同 Scenario）
-    // ════════════════════════════════════════════════════════════════════════
-
-    /**
-     * 掃描腳本中所有 match [...] contains responseStatus 斷言，
-     * 若發現 4xx 和 5xx 混在同一個清單，強制改為純 4xx 全集。
-     *
-     * 規則：
-     *   包含 4xx 且包含 5xx → 看 Scenario 名稱：
-     *     含 server/5xx → 改為 5xx 全集
-     *     其他         → 改為 4xx 全集（4xx 是更常見的負向）
-     *   只包含 4xx    → 統一為 4xx 全集
-     *   只包含 5xx    → 統一為 5xx 全集
-     *   包含 2xx      → 正向全集
-     */
-    private String splitMixedStatusAssertions(String content) {
-        if (content == null || content.isEmpty()) return content;
-
-        final String POS  = "match [200, 201, 202, 204] contains responseStatus";
-        final String N4XX = "match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus";
-        final String N5XX = "match [500, 502, 503] contains responseStatus";
-        // 需要被替換的混合全集（上一版錯誤產生的）
-        final String MIXED_OLD = "match [400, 401, 402, 403, 404, 405, 409, 422, 429, 500, 503] contains responseStatus";
-
-        String[] lines = content.split("\n");
-        StringBuilder out = new StringBuilder();
-        String lastScenarioName = "";
-        int fixed = 0;
-
-        for (String line : lines) {
-            String trimmed = line.trim();
-
-            // 追蹤最近的 Scenario 名稱
-            if (trimmed.startsWith("Scenario")) {
-                lastScenarioName = trimmed.toLowerCase();
-            }
-
-            // 找到 match [...] contains responseStatus
-            if (trimmed.contains("match") && trimmed.contains("contains responseStatus")) {
-
-                // 舊版混合全集 → 依 Scenario 名稱決定
-                if (line.contains(MIXED_OLD.replace("match ", ""))) {
-                    String replacement;
-                    if (lastScenarioName.contains("server") || lastScenarioName.contains("5xx")) {
-                        replacement = N5XX;
-                    } else {
-                        replacement = N4XX;
-                    }
-                    String indent = line.substring(0, line.length() - line.stripLeading().length());
-                    out.append(indent).append("Then ").append(replacement).append("\n");
-                    fixed++;
-                    System.out.println("  [SplitFix] 混合斷言 → " +
-                            (replacement.equals(N4XX) ? "4xx" : "5xx") + " 全集");
-                    continue;
-                }
-
-                // 偵測包含 4xx+5xx 的自訂清單（非標準全集）
-                java.util.regex.Matcher m = Pattern.compile(
-                        "match\\s*\\[([^\\]]+)\\]\\s*contains\\s*responseStatus"
-                ).matcher(trimmed);
-
-                if (m.find()) {
-                    String codes = m.group(1);
-                    boolean has4xx = codes.matches(".*\\b[4][0-9][0-9]\\b.*");
-                    boolean has5xx = codes.matches(".*\\b[5][0-9][0-9]\\b.*");
-                    boolean has2xx = codes.matches(".*\\b[2][0-9][0-9]\\b.*");
-
-                    String replacement = null;
-                    if (has2xx && !has4xx && !has5xx) {
-                        replacement = POS;
-                    } else if (has4xx && has5xx) {
-                        // 混合：依 Scenario 名稱決定
-                        if (lastScenarioName.contains("server") || lastScenarioName.contains("5xx")) {
-                            replacement = N5XX;
-                        } else {
-                            replacement = N4XX;
-                        }
-                    } else if (has4xx) {
-                        replacement = N4XX;
-                    } else if (has5xx) {
-                        replacement = N5XX;
-                    }
-
-                    if (replacement != null) {
-                        String full = "Then " + replacement;
-                        // 比對是否已經是正確的全集
-                        if (!trimmed.endsWith(replacement)) {
-                            String indent = line.substring(0, line.length() - line.stripLeading().length());
-                            out.append(indent).append(full).append("\n");
-                            fixed++;
-                            continue;
-                        }
-                    }
-                }
-            }
-
-            out.append(line).append("\n");
-        }
-
-        if (fixed > 0) {
-            System.out.println(String.format("  [SplitFix] 已分離 %d 個混合斷言", fixed));
-        }
-        return out.toString();
-    }
-
-    /**
-     * 後處理：移除重複端點的 Scenario，並清除 Examples 裡的 HTTP 狀態碼值。
-     *
-     * 解決的問題：
-     *   1. 同一個 path（無路徑參數）出現多個 Scenario（例如一正一「5xx」）
-     *      → 無路徑參數的端點只保留一個正向 Scenario，刪除所有負向
-     *   2. Examples 表格裡的值是 HTTP 狀態碼（500、502、503、400 等）
-     *      → LLM 誤把斷言碼當作參數值，整行刪除
-     */
-    private String deduplicateAndValidateScenarios(String content) {
-        if (content == null || content.isEmpty()) return content;
-
-        java.util.regex.Pattern statusCodePat =
-                java.util.regex.Pattern.compile(
-                        "^\\|\\s*(200|201|202|204|400|401|403|404|405|422|429|500|502|503)\\s*\\|$");
-
-        String[] lines = content.split("\n");
-        StringBuilder out = new StringBuilder();
-
-        // 有參數路徑：positive 最多 10 個 Outline，4xx 最多 5 個，5xx 最多 2 個
-        // 固定路徑：允許最多 1 個 positive Scenario，禁止負向
-        Map<String, Set<String>> seenPathTypes      = new LinkedHashMap<>();
-        Map<String, Integer>     fixedPathPosCounts = new LinkedHashMap<>();
-
-        boolean inScenario   = false;
-        boolean skipScenario = false;
-        boolean inExamples   = false;
-        boolean hasPathParam = false;
-        String  currentPath  = "";
-        String  currentType  = "positive";
-        List<String> scenarioBuf = new ArrayList<>();
-
-        int removedScenarios = 0, removedStatusRows = 0;
-
-        for (String line : lines) {
-            String trimmed = line.trim();
-
-            boolean isScenarioStart = trimmed.startsWith("Scenario:")
-                    || trimmed.startsWith("Scenario Outline:")
-                    || trimmed.matches("#\\d+");
-
-            if (isScenarioStart) {
-                if (!scenarioBuf.isEmpty()) {
-                    if (!skipScenario) scenarioBuf.forEach(l -> out.append(l).append("\n"));
-                    else removedScenarios++;
-                    scenarioBuf.clear();
-                }
-                inScenario   = true;
-                skipScenario = false;
-                inExamples   = false;
-                hasPathParam = false;
-                currentPath  = "";
-                currentType  = "positive";
-
-                // 從名稱預判類型
-                if (trimmed.startsWith("Scenario")) {
-                    String lower = trimmed.toLowerCase();
-                    if (lower.contains("server error") || lower.contains("5xx"))
-                        currentType = "5xx";
-                    else if (lower.contains("invalid") || lower.contains("error") ||
-                            lower.contains("negative") || lower.contains("fail"))
-                        currentType = "4xx";
-                }
-                scenarioBuf.add(line);
-                continue;
-            }
-
-            if (!inScenario) {
-                out.append(line).append("\n");
-                continue;
-            }
-
-            // 偵測路徑
-            if (trimmed.startsWith("Given path") && currentPath.isEmpty()) {
-                java.util.regex.Matcher pm =
-                        java.util.regex.Pattern.compile("path\\s+'([^']+)'").matcher(trimmed);
-                if (!pm.find())
-                    pm = java.util.regex.Pattern.compile("path\\s+\"([^\"]+)\"").matcher(trimmed);
-                if (pm.find()) {
-                    currentPath  = pm.group(1);
-                    hasPathParam = currentPath.contains("{") || currentPath.contains("<");
-                }
-            }
-
-            // 以斷言為準偵測類型
-            if (trimmed.contains("match") && trimmed.contains("contains responseStatus")) {
-                if (trimmed.contains("200") || trimmed.contains("201") || trimmed.contains("204"))
-                    currentType = "positive";
-                else if (trimmed.contains("500") || trimmed.contains("502") || trimmed.contains("503"))
-                    currentType = "5xx";
-                else
-                    currentType = "4xx";
-            }
-
-            // Examples 狀態碼行過濾
-            if (trimmed.equals("Examples:") || trimmed.startsWith("Examples:"))
-                inExamples = true;
-            if (inExamples && trimmed.startsWith("|") && statusCodePat.matcher(trimmed).matches()) {
-                removedStatusRows++;
-                continue;
-            }
-
-            // 去重判斷
-            if (!skipScenario && !currentPath.isEmpty()) {
-                if (!hasPathParam) {
-                    // 固定路徑：禁止負向，正向最多 1 個（固定路徑只需一次測試）
-                    if (!currentType.equals("positive")) {
-                        skipScenario = true;
-                        System.out.printf("  [Validate] 固定路徑 '%s' 負向已移除%n", currentPath);
-                    } else {
-                        int cnt = fixedPathPosCounts.getOrDefault(currentPath, 0);
-                        if (cnt >= 1) {
-                            skipScenario = true;
-                        } else {
-                            fixedPathPosCounts.put(currentPath, cnt + 1);
-                        }
-                    }
-                } else {
-                    // 有參數路徑：positive 最多 10 個，4xx 最多 5 個，5xx 最多 2 個
-                    Set<String> seen = seenPathTypes.computeIfAbsent(currentPath, k -> new LinkedHashSet<>());
-                    int maxAllowed = currentType.equals("5xx") ? 2
-                            : currentType.equals("4xx") ? 5
-                            : 10;  // positive
-                    final String capturedType = currentType; // lambda 需要 effectively final
-                    long cnt = seen.stream().filter(t -> t.startsWith(capturedType)).count();
-                    if (cnt >= maxAllowed) {
-                        skipScenario = true;
-                        System.out.printf("  [Validate] 重複 '%s' %s Scenario（已有 %d 個）已移除%n",
-                                currentPath, currentType, cnt);
-                    } else {
-                        seen.add(currentType + "_" + cnt);
-                    }
-                }
-            }
-
-            scenarioBuf.add(line);
-        }
-
-        if (!scenarioBuf.isEmpty()) {
-            if (!skipScenario) scenarioBuf.forEach(l -> out.append(l).append("\n"));
-            else removedScenarios++;
-        }
-
-        if (removedScenarios > 0 || removedStatusRows > 0)
-            System.out.printf("  [Validate] 移除重複/無效 Scenario %d 個；狀態碼行 %d 行%n",
-                    removedScenarios, removedStatusRows);
-
-        return out.toString();
-    }
 
 
 
@@ -2387,179 +2567,6 @@ public class KarateGeneratorGPT {
                 .replace("\r", "");
     }
 
-    // ════════════════════════════════════════════════════════════════════════
-    // Examples 清理：移除 JS 表達式、引號值、特殊字元、dummy 行
-    // ════════════════════════════════════════════════════════════════════════
-
-    /**
-     * 清理 Examples 表格中的無效值：
-     *   ① 移除整個含 dummy 欄位的 Scenario Outline（固定路徑不需要參數）
-     *   ② 移除含 JS 表達式的行（'#'.repeat(200)、''.padStart(50) 等）
-     *   ③ 去掉值周圍的單引號（| 'hound' | → | hound |）
-     *   ④ 移除含特殊字元的行（!@#$% 這類無法組成合法 URL）
-     *   ⑤ 移除空值行（| '' | 或 | |）
-     */
-    private String cleanExamplesValues(String content) {
-        if (content == null || content.isEmpty()) return content;
-
-        String[] lines = content.split("\n");
-        StringBuilder out       = new StringBuilder();
-        boolean inDummyOutline  = false;   // 是否在 dummy 欄位的 Outline 裡
-        int     outlineDepth    = 0;       // Scenario Outline 的縮排深度
-        boolean inExamples      = false;   // 是否在 Examples 表格裡
-        boolean headerLine      = false;   // 下一行是否是 header 行（| col |）
-        boolean hasDummyHeader  = false;   // 目前 Examples 的 header 是否是 dummy
-
-        List<String> buffer     = new ArrayList<>();  // 緩衝目前的 Scenario Outline
-        int removedDummy = 0, removedExpr = 0, removedSpecial = 0, removedEmpty = 0, removedQuote = 0;
-
-        // 兩遍處理：第一遍先標記 dummy Outline，第二遍做值清理
-        // 簡化：直接逐行處理
-
-        for (String line : lines) {
-            String trimmed = line.trim();
-
-            // 偵測 Scenario Outline 開始
-            if (trimmed.startsWith("Scenario Outline:") || trimmed.startsWith("Scenario:")) {
-                inExamples     = false;
-                headerLine     = false;
-                hasDummyHeader = false;
-                inDummyOutline = false;
-            }
-
-            // 偵測 Examples: 開始
-            if (trimmed.equals("Examples:") || trimmed.startsWith("Examples:")) {
-                inExamples = true;
-                headerLine = true;  // 下一行是 header
-                out.append(line).append("\n");
-                continue;
-            }
-
-            // 在 Examples 裡
-            if (inExamples && trimmed.startsWith("|")) {
-                if (headerLine) {
-                    // header 行
-                    headerLine = false;
-                    // 檢查是否是 dummy 欄位
-                    String headerContent = trimmed.replaceAll("\\|", "").trim().toLowerCase();
-                    hasDummyHeader = headerContent.equals("dummy") || headerContent.isEmpty();
-                    if (hasDummyHeader) {
-                        // 找到 dummy header，把 out 最後幾行（這個 Outline）標記為要移除
-                        // 簡單做法：直接跳過這個 Examples 整塊（不輸出）
-                        // 先輸出 header（後面資料行跳過）
-                        removedDummy++;
-                        // 不輸出 dummy header 行，設旗標讓後面的資料行也跳過
-                        out.append(line).append("\n");  // 保留 header
-                        continue;
-                    }
-                    out.append(line).append("\n");
-                    continue;
-                }
-
-                // 資料行：hasDummyHeader → 跳過（dummy 列無意義）
-                if (hasDummyHeader) {
-                    removedDummy++;
-                    continue;
-                }
-
-                // ✅ 清理各種問題值
-                String cleaned = cleanExamplesRow(trimmed);
-                if (cleaned == null) {
-                    // 整行移除
-                    removedExpr++;
-                    continue;
-                }
-                if (!cleaned.equals(trimmed)) {
-                    removedQuote++;
-                    // 保留縮排
-                    String indent = line.substring(0, line.length() - line.stripLeading().length());
-                    out.append(indent).append(cleaned).append("\n");
-                } else {
-                    out.append(line).append("\n");
-                }
-                continue;
-            }
-
-            // 離開 Examples 區（非 | 開頭且非空行）
-            if (inExamples && !trimmed.startsWith("|") && !trimmed.isEmpty()) {
-                inExamples     = false;
-                hasDummyHeader = false;
-                headerLine     = false;
-            }
-
-            out.append(line).append("\n");
-        }
-
-        int total = removedDummy + removedExpr + removedSpecial + removedEmpty + removedQuote;
-        if (total > 0) {
-            System.out.println(String.format(
-                    "  [ExamplesCleaner] 清理完成：dummy=%d  JS表達式=%d  引號=%d",
-                    removedDummy, removedExpr, removedQuote));
-        }
-
-        return out.toString();
-    }
-
-    /**
-     * 清理單一 Examples 資料行。
-     * 回傳 null 表示整行應移除；
-     * 回傳修改後的字串表示已清理；
-     * 回傳原字串表示無需修改。
-     */
-    private String cleanExamplesRow(String row) {
-        // 移除 JS 表達式行
-        if (row.contains(".repeat(") || row.contains(".padStart(") ||
-                row.contains(".padEnd(") || row.contains("=>") ||
-                row.matches(".*'[^']*'\\s*\\..*")) {
-            return null;
-        }
-
-        // 移除 cell 值是純 HTTP 狀態碼的行（LLM 誤把斷言碼當成參數值）
-        // 例如 | 500 | / | 502 | / | 503 | / | 404 | / | 200 | 等
-        {
-            String[] cells = row.split("\\|");
-            for (String cell : cells) {
-                String val = cell.trim();
-                if (val.matches("(200|201|202|204|400|401|403|404|405|422|429|500|502|503)")) {
-                    return null;
-                }
-            }
-        }
-
-        // 移除含無法 URL 編碼的特殊字元行（! @ # $ % ^ & * ( ) 等）
-        // 但允許連字號 - 和底線 _
-        if (row.matches(".*[!@#$%^&*()+={}<>?/\\\\].*")) {
-            // 只有當整個 cell 都是特殊字元才移除
-            // 用更精確的方式：解析每個 cell
-            String[] cells = row.split("\\|");
-            for (String cell : cells) {
-                String val = cell.trim();
-                if (!val.isEmpty() && val.matches("[!@#$%^&*()+={}<>?/\\\\]+")) {
-                    return null;
-                }
-            }
-        }
-
-        // 去掉值周圍的單引號：| 'hound' | → | hound |
-        // 但保留含單引號的業務值（如 O'Brien）
-        String cleaned = row.replaceAll("\\|\\s*'([^']*)'\\s*\\|", "| $1 |");
-        // 移除空值行：| '' | 或 | | 或只有空格
-        if (cleaned.replaceAll("\\|", "").trim().isEmpty()) {
-            return null;
-        }
-        // 移除 | '' | 這種空字串
-        if (cleaned.matches(".*\\|\\s*\\|.*") || cleaned.matches("\\|\\s*\\|")) {
-            // 只有一個 cell 且為空
-            String[] cells = cleaned.split("\\|");
-            boolean allEmpty = true;
-            for (String c : cells) {
-                if (!c.trim().isEmpty()) { allEmpty = false; break; }
-            }
-            if (allEmpty) return null;
-        }
-
-        return cleaned;
-    }
 
     // ════════════════════════════════════════════════════════════════════════
     // Stage 1.5：根據等價劃分規則重新生成完整腳本（含負向測試）
@@ -2582,6 +2589,7 @@ public class KarateGeneratorGPT {
      * @return 增補後的完整 Karate feature 腳本
      */
     private String regenerateWithEquivalencePartitioning(
+            RunContext ctx,
             String currentContent,
             List<FileData> fileDataList,
             String mergedPrompt) {
@@ -2589,8 +2597,8 @@ public class KarateGeneratorGPT {
         String swaggerContent = extractSwaggerContent(fileDataList, true);
 
         // ── 從 Swagger 萃取所有端點清單（用於覆蓋率提示）────────────────────
-        List<String> requiredEndpoints = extractEndpointListFromSwagger(swaggerContent);
-        String endpointListStr = requiredEndpoints.isEmpty() ? "(無法解析)"
+        List<String> requiredEndpoints = extractEndpointListFromSwagger(ctx, swaggerContent);
+        String endpointListStr = requiredEndpoints.isEmpty() ? PromptLibrary.get("shared/fragments", "unparsable")
                 : requiredEndpoints.stream()
                 .map(e -> "  • " + e)
                 .collect(Collectors.joining("\n"));
@@ -2598,85 +2606,26 @@ public class KarateGeneratorGPT {
         StringBuilder prompt = new StringBuilder();
 
         // ── 任務說明（最高優先，放最前面）────────────────────────────────────
-        prompt.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        prompt.append("║  任務：在現有 Karate 腳本基礎上「增補 Examples」，禁止刪除端點  ║\n");
-        prompt.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-
-        prompt.append("你的任務是【修改並輸出完整腳本】，規則如下：\n");
-        prompt.append("  1. 以「現有腳本」為基礎，保留所有 Feature:、Background:、所有 Scenario\n");
-        prompt.append("  2. ❌ 絕對禁止刪除任何端點的 Scenario\n");
-        prompt.append("  3. ❌ 絕對禁止只輸出部分端點（例如只輸出 2 個 Scenario 就停止）\n");
-        prompt.append("  4. 以下端點必須全部出現在輸出中（共 ").append(requiredEndpoints.size()).append(" 個）：\n");
-        prompt.append(endpointListStr).append("\n\n");
-
-        prompt.append("  修改內容：\n");
-        prompt.append("  ① 有路徑參數的端點（path 含 {}）：\n");
-        prompt.append("      正向 Scenario Outline → Examples 必須 ≥10 筆（若現有不足，補充到 10 筆以上）\n");
-        prompt.append("      4xx 負向 Scenario Outline → Examples 必須 ≥5 筆（若現有不足，補充到 5 筆以上）\n");
-        prompt.append("      若現有腳本只有 1 個正向 Outline，再加 1 個正向 Outline（不同情境）\n");
-        prompt.append("      若現有腳本沒有 4xx 負向 Outline，新增 1 個 4xx 負向 Outline\n");
-        prompt.append("  ② 固定路徑端點（path 無 {}）：\n");
-        prompt.append("      只需 1 個正向 Scenario（非 Outline），保留現有即可，禁止重複生成\n");
-        prompt.append("      ❌ 不可為固定路徑端點生成 Scenario Outline 或負向 Scenario\n\n");
-
-        // ── 最高優先規則 ──────────────────────────────────────────────────────
-        prompt.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        prompt.append("║  強制規則（違反任一條，整個輸出作廢）                          ║\n");
-        prompt.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-
-        prompt.append("【斷言規則】\n");
-        prompt.append("正向 Outline     → Then match [200, 201, 202, 204] contains responseStatus\n");
-        prompt.append("4xx 負向 Outline → Then match [400, 401, 403, 404, 405, 409, 422, 429] contains responseStatus\n");
-        prompt.append("5xx 負向 Outline → Then match [500, 502, 503] contains responseStatus\n");
-        prompt.append("❌ 禁止 Then status 200 / status 400（單一 code）\n");
-        prompt.append("❌ 禁止混合 4xx 和 5xx 在同一個 match\n\n");
-
-        prompt.append("【Examples 值的規則】\n");
-        prompt.append("✅ 值必須是純英文/數字字串，能組成合法 URL path segment\n");
-        prompt.append("✅ 超長無效字串：averylongstringexceedingnormallimitfortest\n");
-        prompt.append("❌ 禁止：''（空字串）、單引號包裹的值（'abc'）、JS 表達式、特殊符號 !@#$%\n");
-        prompt.append("❌ 禁止：值中含空格（URL path segment 不允許空格）\n\n");
-
-        prompt.append("【路徑格式規則】\n");
-        prompt.append("✅ 正確：Given path '/api/v1/items/<itemId>'\n");
-        prompt.append("✅ 正確：Given path '/api/v1/orders/<orderId>/items/<itemId>'\n");
-        prompt.append("❌ 禁止逗號分隔：Given path '/api/v1/items', itemId\n");
-        prompt.append("❌ 禁止字串串接：Given path '/api/v1/items/' + itemId\n\n");
-
-        // ── 使用者等價劃分規則 ────────────────────────────────────────────────
-        prompt.append("【使用者確認的等價劃分規則（補充 Examples 時依此生成值）】\n\n");
-        prompt.append(mergedPrompt).append("\n\n");
+        prompt.append(PromptLibrary.render("karate/legacy_regen", "part01", "value1", requiredEndpoints.size(), "endpointListStr", endpointListStr, "mergedPrompt", mergedPrompt));
 
         // ── Swagger 規格（供參考，不截略路徑部分）────────────────────────────
         if (!swaggerContent.isEmpty()) {
             // 只送 paths 區段，避免 token 過多
             String pathsSection = extractPathsSectionFromSwagger(swaggerContent);
             String snippet = pathsSection.isEmpty()
-                    ? (swaggerContent.length() > 3000 ? swaggerContent.substring(0, 3000) + "\n...(截略)" : swaggerContent)
+                    ? (swaggerContent.length() > 3000 ? swaggerContent.substring(0, 3000) + PromptLibrary.get("shared/fragments", "truncated") : swaggerContent)
                     : pathsSection;
-            prompt.append("【Swagger paths 規格（所有端點定義）】\n").append(snippet).append("\n\n");
+            prompt.append(PromptLibrary.render("karate/legacy_regen", "part02", "snippet", snippet));
         }
 
         // ── 現有腳本（完整帶入，作為增補基礎）───────────────────────────────
         // ★ 核心修改：完整帶入 v1.1，不截略，讓 LLM 在此基礎上增補而非重頭生成
         if (currentContent != null && !currentContent.isEmpty()) {
-            prompt.append("╔══════════════════════════════════════════════════════════════════╗\n");
-            prompt.append("║  現有腳本（v1.1，必須保留所有端點，只增補/修正 Examples）       ║\n");
-            prompt.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-            prompt.append(currentContent).append("\n\n");
+            prompt.append(PromptLibrary.render("karate/legacy_regen", "part03", "currentContent", currentContent));
         }
 
         // ── 輸出指令 ──────────────────────────────────────────────────────────
-        prompt.append("╔══════════════════════════════════════════════════════════════════╗\n");
-        prompt.append("║  輸出指令                                                       ║\n");
-        prompt.append("╚══════════════════════════════════════════════════════════════════╝\n\n");
-        prompt.append("請輸出【完整的】修改後 Karate feature 腳本：\n");
-        prompt.append("  • 包含 Feature:、Background:、以及所有 ").append(requiredEndpoints.size()).append(" 個端點的 Scenario\n");
-        prompt.append("  • 有路徑參數端點：正向 ≥10 筆 Examples，4xx 負向 ≥5 筆 Examples\n");
-        prompt.append("  • 固定路徑端點：保留 1 個 Scenario，不重複\n");
-        prompt.append("  • 只回傳 Karate feature 腳本，以 ```karate 包覆，不加解釋\n");
-        prompt.append("  ❌ 禁止只輸出部分端點就結束\n");
-        prompt.append("  ❌ 禁止刪除現有 Scenario\n");
+        prompt.append(PromptLibrary.render("karate/legacy_regen", "part04", "value1", requiredEndpoints.size()));
 
         try {
             System.out.println("  [Regen] 以 v1.1 為基礎進行增補（端點數: " + requiredEndpoints.size() + "）");
@@ -2716,27 +2665,16 @@ public class KarateGeneratorGPT {
      * 從 Swagger 內容中萃取所有端點清單（METHOD /path 格式）。
      * 支援 JSON 格式的 OpenAPI/Swagger。
      */
-    private List<String> extractEndpointListFromSwagger(String swaggerContent) {
+    private List<String> extractEndpointListFromSwagger(RunContext ctx, String swaggerContent) {
         List<String> endpoints = new ArrayList<>();
         if (swaggerContent == null || swaggerContent.isEmpty()) return endpoints;
-        // 用 regex 抓 "GET /path" 形式（從 operationId 行往前找 path）
-        // 簡單方式：抓 paths 下的所有 path key
-        java.util.regex.Pattern pathPat = java.util.regex.Pattern.compile(
-                "\"(/[^\"]+)\"\\s*:\\s*\\{[^}]*\"(get|post|put|delete|patch)\"",
-                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
-        java.util.regex.Matcher m = pathPat.matcher(swaggerContent);
-        Set<String> seen = new LinkedHashSet<>();
-        while (m.find()) {
-            String path = m.group(1);
-            String method = m.group(2).toUpperCase();
-            String ep = method + " " + path;
-            if (seen.add(ep)) endpoints.add(ep);
-        }
-        // 備用：直接用 regexAnalysisResult（Operation Analysis 已做過）
+        Set<String> seen = new LinkedHashSet<>(SwaggerSpec.parse(swaggerContent).endpointKeys());
+        endpoints.addAll(seen);
+        // 備用：直接用 ctx.regexAnalysis（Operation Analysis 已做過）
         // getOperations() 回傳 List<ApiOperation>，用 toString() 轉為 "METHOD /path" 字串
-        if (endpoints.isEmpty() && regexAnalysisResult != null) {
-            regexAnalysisResult.getOperations().forEach(op -> {
-                String opStr = op.toString();
+        if (endpoints.isEmpty() && ctx.regexAnalysis != null) {
+            ctx.regexAnalysis.getOperations().forEach(op -> {
+                String opStr = op.getFullSignature();
                 if (seen.add(opStr)) endpoints.add(opStr);
             });
         }
@@ -2747,13 +2685,7 @@ public class KarateGeneratorGPT {
      * 從 Swagger JSON 中萃取 paths 區段的字串（降低送入 LLM 的 token 量）。
      */
     private String extractPathsSectionFromSwagger(String swaggerContent) {
-        if (swaggerContent == null || swaggerContent.isEmpty()) return "";
-        int pathsIdx = swaggerContent.indexOf("\"paths\"");
-        if (pathsIdx < 0) return "";
-        // 找到 paths 後，截取到約 4000 字元或到 components 為止
-        int end = swaggerContent.indexOf("\"components\"", pathsIdx);
-        if (end < 0) end = Math.min(pathsIdx + 4000, swaggerContent.length());
-        return swaggerContent.substring(pathsIdx, end);
+        return SwaggerSpec.parse(swaggerContent).pathsJson();
     }
 
     /**
@@ -2763,7 +2695,7 @@ public class KarateGeneratorGPT {
     private List<String> checkMissingEndpoints(String script, List<String> requiredEndpoints) {
         List<String> missing = new ArrayList<>();
         for (String ep : requiredEndpoints) {
-            // ep 格式: "GET /api/v3/CountryInfo/{countryCode}"
+            // ep 格式: "GET /api/v3/resources/{code}"
             // 在腳本中比對 path 部分（去除 {param} 改成 <param> 或直接比對 path 片段）
             String pathPart = ep.contains(" ") ? ep.substring(ep.indexOf(" ") + 1) : ep;
             // 把 {param} 轉成可比對的形式
@@ -2890,54 +2822,25 @@ public class KarateGeneratorGPT {
     }
 
     private String buildEquivalencePartitioningInstruction() {
-        return "\n\n【等價劃分 Examples 生成規則】\n\n" +
-                "根據使用者回答，為每個路徑參數建立以下等價類別：\n\n" +
-                "正向等價類（放入 valid Outline 的 Examples，斷言用 ① 正向全集）目標 5 筆以上：\n" +
-                "  EP1_valid_typical  ：典型合法值（使用者說「可以」的值）\n" +
-                "  EP2_valid_min      ：使用者確認的最小合法邊界\n" +
-                "  EP3_valid_max      ：使用者確認的最大合法邊界\n" +
-                "  EP4_valid_alt1     ：另一個合法的典型值\n" +
-                "  EP5_valid_alt2     ：再一個合法值（可為業務上常見值）\n\n" +
-                "4xx 負向等價類（放入 invalid Outline 的 Examples，斷言用 ② 4xx 全集）目標 5 筆以上：\n" +
-                "  EP6_invalid_above_max  ：超過使用者確認的最大值（純英文超長字串）\n" +
-                "  EP7_invalid_not_exist  ：不存在的資源（如 nonexistentitem、invalidname）\n" +
-                "  EP8_invalid_wrong_type ：類型錯誤（如數字字串 12345，若參數應為字母）\n" +
-                "  EP9_invalid_boundary   ：邊界值越界（剛好超出最大或低於最小）\n" +
-                "  EP10_invalid_logic     ：邏輯衝突（如同時違反兩個規則）\n\n" +
-                "5xx 負向等價類（放入 server error Outline，斷言用 ③ 5xx 全集）：\n" +
-                "  只在使用者明確說「API 可能回 5xx」時才生成此 Outline\n\n" +
-                "【路徑格式強制規定 - 等價劃分重新生成時同樣適用】\n" +
-                "  ✅ 正確：Given path '/api/v1/items/<itemId>'\n" +
-                "  ✅ 正確：Given path '/api/v1/orders/<orderId>/items/<itemId>'\n" +
-                "  ❌ 禁止：Given path '/api/v1/items', itemId  ← 逗號分隔\n" +
-                "  ❌ 禁止：Given path '/api/v1/items' + itemId  ← 字串串接\n\n" +
-                "【Examples 值的強制規定】\n" +
-                "  ✅ 所有值必須是純英文/數字字串，可以組成合法 URL path segment\n" +
-                "  ✅ 超長字串直接拼英文：averylongstringexceedingnormallimit\n" +
-                "  ❌ 禁止：''（空字串）、!@#$%（特殊符號）、任何 JS 運算式\n" +
-                "  ❌ 禁止：單引號包裹的值（'abc' 應寫為 abc）\n\n" +
-                "若使用者回答「不確定」：\n" +
-                "  正向：放 5 個典型合法值（若已取得真實 API 值則優先使用）\n" +
-                "  4xx 負向：放 5 個無效值，例如 nonexistentitem、invalidname、12345、toolongstringvalue、wrongformat\n" +
-                "  5xx 負向：省略，不生成（不確定就不測）\n\n";
+        return PromptLibrary.get("karate/ep_instruction", "part01");
     }
 
 
-    private void performOperationAnalysis(List<FileData> fileDataList, String customPrompt) {
+    private void performOperationAnalysis(RunContext ctx, List<FileData> fileDataList, String customPrompt) {
         System.out.println("[STEP 1] Operation Analysis (regex, no LLM)");
         try {
-            regexAnalysisResult = apiOperationExtractor.extractApiOperations(fileDataList);
-            System.out.println("         Total operations : " + regexAnalysisResult.getTotalOperations()
-                    + "  (" + regexAnalysisResult.getSummary() + ")");
-            if (!regexAnalysisResult.getWarnings().isEmpty())
-                regexAnalysisResult.getWarnings().forEach(w -> System.out.println("         WARNING: " + w));
-            Map<String, Integer> mc = regexAnalysisResult.getMethodCounts();
+            ctx.regexAnalysis = apiOperationExtractor.extractApiOperations(fileDataList);
+            System.out.println("         Total operations : " + ctx.regexAnalysis.getTotalOperations()
+                    + "  (" + ctx.regexAnalysis.getSummary() + ")");
+            if (!ctx.regexAnalysis.getWarnings().isEmpty())
+                ctx.regexAnalysis.getWarnings().forEach(w -> System.out.println("         WARNING: " + w));
+            Map<String, Integer> mc = ctx.regexAnalysis.getMethodCounts();
             if (!mc.isEmpty())
                 mc.forEach((method, count) -> System.out.println("         " + method + ": " + count));
-            regexAnalysisResult.getOperations().stream().limit(5)
+            ctx.regexAnalysis.getOperations().stream().limit(5)
                     .forEach(op -> System.out.println("         - " + op));
-            if (regexAnalysisResult.getOperations().size() > 5)
-                System.out.println("         ... +" + (regexAnalysisResult.getOperations().size() - 5) + " more");
+            if (ctx.regexAnalysis.getOperations().size() > 5)
+                System.out.println("         ... +" + (ctx.regexAnalysis.getOperations().size() - 5) + " more");
         } catch (Exception e) {
             System.err.println("[STEP 1] Operation analysis failed: " + e.getMessage());
         }
@@ -2959,8 +2862,8 @@ public class KarateGeneratorGPT {
 
     private String loadPromptFromFile(String fileName) {
         try {
-            String content = Files.readString(
-                    Paths.get(PROMPT_DIRECTORY, fileName), StandardCharsets.UTF_8).trim();
+            String content = PromptLibrary.stripComments(Files.readString(
+                    Paths.get(PROMPT_DIRECTORY, fileName), StandardCharsets.UTF_8)).trim();
             System.out.println(" 已載入 prompt 檔案: " + fileName);
             return content;
         } catch (IOException e) {
@@ -2974,7 +2877,7 @@ public class KarateGeneratorGPT {
     // ════════════════════════════════════════════════════════════════════════
 
     /** 只在首次 execute 時印出環境資訊，避免每次都重複輸出 */
-    private static boolean ENV_CHECKED = false;
+    private static volatile boolean ENV_CHECKED = false;
 
     private void checkExecutionEnvironment() {
         initializeVerificationServices();
@@ -2983,9 +2886,11 @@ public class KarateGeneratorGPT {
         boolean karateAvailable = new KarateExecutor().isKarateAvailable();
         System.out.println(" 檢查執行環境...");
         System.out.println(karateAvailable
-                ? "  Karate DRY_RUN 可用（Stage 1 語法驗證）"
-                : " ⚠  Karate DRY_RUN 不可用");
-        System.out.println("  Stage 2：SwaggerResponsesAnalyzer + HttpProbeValidator 已就緒");
+                ? "  Karate Runner API 可用（Stage 2 真實發送請求）"
+                : " ⚠  Karate Runner API 不可用，Stage 2 將退回 HttpProbeValidator");
+        System.out.println("  Stage 2：" + (USE_KARATE_ENGINE_FOR_PROBE
+                ? "Karate 引擎（真實發送，取得狀態碼與 response）"
+                : "HttpProbeValidator") + " 已就緒");
     }
 
     private void verifyGeneratedFiles() {

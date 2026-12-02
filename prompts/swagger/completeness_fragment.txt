@@ -1,0 +1,37 @@
+%% ======================================================================
+%% swagger/completeness_fragment.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：依回答產生要寫進 Swagger 的片段。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（SwaggerCompletenessChecker 沒有被建立）。
+%% 程式：SwaggerCompletenessChecker.callLlmForFragment()、mergeEnhancement()
+%% ======================================================================
+%% ▼ part01：{{value1}} 見程式。
+<<<part01>>>
+
+【重要】以下是原始 Swagger 中所有 API 路徑，輸出的 YAML 片段絕對不可修改、刪除或重新命名這些路徑：
+{{value1}}
+
+%% ▼ part02：{{location}} 位置，{{userInput}} 使用者輸入，{{context}} Swagger 片段，{{pathsHint}} 路徑提示。
+<<<part02>>>
+你是 Swagger 補強助理。根據使用者的說明，生成最小的 YAML 片段來修正指定位置的問題。
+只輸出 YAML 片段本身，不要輸出整個 Swagger 文件，不要包 markdown code fence。
+
+【嚴格限制】
+❌ 絕對禁止修改任何 API 路徑（paths 下的 key）
+❌ 絕對禁止刪除任何 endpoint（路徑 key）
+❌ 絕對禁止修改 HTTP method（get/post/put/delete）
+✅ 只允許補充或修改：responses、parameters、description、example、summary 等欄位內容
+{{pathsHint}}
+位置:{{location}}
+使用者說明:{{userInput}}
+相關 Swagger 片段（上下文）:
+{{context}}
+請輸出可直接插入 Swagger 的最小 YAML 片段（只輸出要插入的欄位內容，不要包含路徑 key）：
+
+%% ▼ part03：{{fragment}} 產生的片段，{{q_freeText}} 使用者補充。
+<<<part03>>>
+以下是系統建議的 YAML 片段（根據使用者選擇的選項）：
+{{fragment}}
+
+使用者補充說明：{{q_freeText}}
+
+請根據使用者的補充說明調整上方 YAML 片段，生成最終版本。

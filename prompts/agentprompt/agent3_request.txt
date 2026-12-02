@@ -1,0 +1,21 @@
+%% ======================================================================
+%% agentprompt/agent3_request.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：Agent ③ 的 user message（system message 是 agent3_repair_*.txt）。
+%% 程式：RepairAgent.scriptRequest()、RepairAgent.repairParams()
+%% ======================================================================
+%% ▼ script：A 線和合併後用。{{scenario}} 要修的 Scenario；{{category}} {{reason}} {{tool}} {{instruction}} = Agent ② 判的類別、理由、建議工具、修改指示；{{rows}} 要修的 Examples 列（「全部」或列號）；{{snippet}} 這個 Scenario 的腳本（Background 或整份的問題時是整份腳本）。
+<<<script>>>
+要修的 Scenario：{{scenario}}
+判決：{{category}}
+理由：{{reason}}
+建議工具：{{tool}}
+修復建議：{{instruction}}
+要修的列：{{rows}}
+片段：
+{{snippet}}
+%% ▼ param：B 線用。{{endpoint}} = Swagger 的「方法 路徑」；{{category}} {{reason}} {{instruction}} = Agent ② 判的類別、理由、修改指示。
+<<<param>>>
+端點：{{endpoint}}
+判決：{{category}}
+理由：{{reason}}
+修復建議：{{instruction}}

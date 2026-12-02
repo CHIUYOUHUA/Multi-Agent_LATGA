@@ -1,0 +1,57 @@
+%% ======================================================================
+%% swagger/repair_questions.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：把找到的問題變成要問使用者的題目和選項。
+%% 什麼時候送：前端選 EditorGPT Mode 上傳 Swagger 時（Swagger Repair Assistant）；實驗 C0～C6 不會用到。
+%% 程式：SwaggerRepairService.generateQuestions()（只處理 HIGH、MEDIUM 的問題）
+%% ======================================================================
+%% ▼ part01：每個問題一次：{{n}} 序號，{{iss_severity}} 嚴重度，{{iss_location}} Swagger 中的位置，{{iss_description}} 說明（來自 repair_analysis 的結果）。
+<<<part01>>>
+Q{{n}} [{{iss_severity}}] {{iss_location}} — {{iss_description}}
+
+%% ▼ part02：{{value1}} = 這個問題的修改建議；沒有就不送。
+<<<part02>>>
+  LLM 建議值: {{value1}}
+
+%% ▼ part03：{{ctx}} = Swagger 全文前 5000 字；{{issueSb}} = 上面 part01、part02 組好的問題清單。
+<<<part03>>>
+你是 Swagger 文件修復助理。為以下每個問題生成一道確認問題和固定 3 個選項。
+
+【重要】
+選項的「值」欄位（OPT 行的第5欄）必須是可直接套用的**純值**，不是 YAML 片段：
+  - MISSING_DESCRIPTION → 純文字描述，例如："資源的顯示名稱，3-20 字元"
+  - MISSING_ENUM        → 逗號分隔的合理值清單，例如："active,inactive,pending"
+  - MISSING_EXAMPLE     → 單一範例值，例如："example-001"
+  - INVALID_TYPE        → 單一 type 字串，例如："integer"
+  - WRONG_FORMAT        → 單一 format 字串，例如："date-time"
+  - MISSING_RESPONSE_CODE → 逗號分隔的狀態碼，可選描述，例如："400:Bad request,404:Not found"
+  - MISSING_SCHEMA      → 簡短描述 requestBody 用途，例如："建立資源時送出的資料"
+❌ 絕對不要輸出 YAML 縮排格式（如 "  description: xxx"），只給純值本身
+❌ 絕對不要修改任何 API 路徑（問題文字可以引用路徑來指出位置）
+
+【Swagger 文件片段】
+{{ctx}}
+【問題清單】
+{{issueSb}}
+【輸出格式】
+每個問題一個區塊，使用以下行格式：
+QUESTION§§Qx§§問題文字（說明建議修改什麼，並顯示建議值）§§提示
+OPT§§Qx§§acceptSuggestion§§採用建議值：{建議值的顯示文字}§§{純值}
+OPT§§Qx§§customInput§§自行輸入§§
+OPT§§Qx§§skipThisIssue§§跳過此問題§§
+
+規則：
+- 第一個選項必須是「acceptSuggestion」，第4欄是顯示文字，第5欄是上方規定的純值格式
+- 第二個選項固定是「customInput」（自行輸入，第5欄留空）
+- 最後一個選項固定是「skipThisIssue」（跳過，第5欄留空）
+
+【範例】
+QUESTION§§Q1§§POST /resources 的 name 參數缺少 description，建議值：資源的顯示名稱，3-20 字元§§可直接採用或自行輸入
+OPT§§Q1§§acceptSuggestion§§採用建議值：資源的顯示名稱，3-20 字元§§資源的顯示名稱，3-20 字元
+OPT§§Q1§§customInput§§自行輸入§§
+OPT§§Q1§§skipThisIssue§§跳過此問題§§
+
+QUESTION§§Q2§§GET /resources/{kind} 的 kind 參數 enum 值格式不一致，建議改為一致的值§§可直接採用或自行輸入
+OPT§§Q2§§acceptSuggestion§§採用建議值：typeA,typeB,typeC§§typeA,typeB,typeC
+OPT§§Q2§§customInput§§自行輸入§§
+OPT§§Q2§§skipThisIssue§§跳過此問題§§
+

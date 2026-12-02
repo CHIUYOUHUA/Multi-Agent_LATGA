@@ -1,0 +1,8 @@
+%% ======================================================================
+%% gherkin/gherkin_prompt.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：Behavioral 模式產生 Gherkin 的主 prompt，填進 gherkin/assembly.txt part01 的 {{mainPrompt}}。
+%% 什麼時候送：前端選 Behavioral Blackbox 時；實驗 C0～C6 不會用到。
+%% 程式：UserBehaviorGPT.loadGherkinPrompt()，整份讀入。
+%% 目前沒有內容（只有這段註解），所以送出的是空字串；檔案存在就不會改用 default_prompt.txt。
+%% ======================================================================
+這是一個 api 的簡易前端以及其 swagger 文件，現在你是一個測試人員。你無法實際操作前端，請閱讀程式碼，找出所有功能和 workflow，記錄成 gherkin 文件給我

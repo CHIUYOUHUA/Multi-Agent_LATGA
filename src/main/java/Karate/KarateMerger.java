@@ -196,7 +196,7 @@ public class KarateMerger {
 
     public KarateMerger() {
         this.contentExtractor = new KarateContentExtractor();
-        this.executor = new KarateExecutor();
+        this.executor = new KarateExecutor(KarateExecutor.ExecutorConfig.standardCheck());
         this.verificationService = null;
         this.fileSaver = new KarateFileSaver();
     }
@@ -204,7 +204,7 @@ public class KarateMerger {
     @Autowired(required = false)
     public KarateMerger(ChatModel chatModel) {
         this.contentExtractor = new KarateContentExtractor();
-        this.executor = new KarateExecutor();
+        this.executor = new KarateExecutor(KarateExecutor.ExecutorConfig.standardCheck());
         this.verificationService = chatModel != null ? new TestCaseVerification(chatModel) : null;
         this.fileSaver = new KarateFileSaver();
     }
@@ -238,16 +238,18 @@ public class KarateMerger {
 
             resultBuilder.mergedContent(mergedContent);
 
-            if (config.isEnableSyntaxValidation())
-                performSyntaxValidation(mergedContent, resultBuilder);
+            boolean syntaxOk = !config.isEnableSyntaxValidation()
+                    || performSyntaxValidation(mergedContent, resultBuilder);
 
-            if (config.isEnableQualityCheck() && verificationService != null)
+            if (syntaxOk && config.isEnableQualityCheck() && verificationService != null)
                 performQualityAssurance(mergedContent, resultBuilder);
 
             MergeStatistics statistics = generateStatistics(features, mergedContent);
             resultBuilder.statistics(statistics);
-            resultBuilder.success(true);
-            resultBuilder.message("成功合併2個Karate檔案，共" + statistics.getTotalScenarios() + "個Scenario");
+            resultBuilder.success(syntaxOk);
+            resultBuilder.message(syntaxOk
+                    ? "成功合併2個Karate檔案，共" + statistics.getTotalScenarios() + "個Scenario"
+                    : "已合併，但結果的語法驗證失敗，請看 errors");
 
             System.out.println(" 合併完成！");
             return resultBuilder.build();
@@ -275,13 +277,19 @@ public class KarateMerger {
             return new MergeResult.Builder().success(false).message("至少需要兩個檔案進行合併").build();
 
         String currentMerged = fileContents.get(0);
+        MergeResult.Builder result = new MergeResult.Builder();
+        MergeResult step = null;
         for (int i = 1; i < fileContents.size(); i++) {
-            MergeResult step = mergeKarateFiles(currentMerged, fileContents.get(i), config);
+            step = mergeKarateFiles(currentMerged, fileContents.get(i), config);
+            step.getWarnings().forEach(result::addWarning);
             if (!step.isSuccess()) return step;
             currentMerged = step.getMergedContent();
         }
-        return new MergeResult.Builder().success(true).mergedContent(currentMerged)
-                .message("成功合併" + fileContents.size() + "個檔案").build();
+        // 呼叫端會直接讀 getStatistics()；最後一步的 Scenario 數就是全部的總數
+        int total = step.getStatistics().getTotalScenarios();
+        return result.success(true).mergedContent(currentMerged)
+                .statistics(new MergeStatistics(fileContents.size(), total, 0, 0, null))
+                .message("成功合併" + fileContents.size() + "個檔案，共" + total + "個Scenario").build();
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -301,13 +309,14 @@ public class KarateMerger {
     private List<KarateFeatureInfo> extractFeatureInfo(String first, String second, MergeResult.Builder b) {
         List<KarateFeatureInfo> features = new ArrayList<>();
 
-        KarateContentExtractor.ExtractionResult r1 = contentExtractor.extractKarateFeatures(first);
+        // 合併不修改腳本內容：進階清理會把和 Examples 欄位同名的字改成 <參數>，把正確的步驟改壞
+        KarateContentExtractor.ExtractionResult r1 = contentExtractor.extractKarateFeatures(first, false);
         if (r1.isSuccess())
             r1.getFeatures().forEach(f -> features.add(new KarateFeatureInfo(f, "File1")));
         else
             b.addError("第一個檔案提取失敗：" + r1.getMessage());
 
-        KarateContentExtractor.ExtractionResult r2 = contentExtractor.extractKarateFeatures(second);
+        KarateContentExtractor.ExtractionResult r2 = contentExtractor.extractKarateFeatures(second, false);
         if (r2.isSuccess())
             r2.getFeatures().forEach(f -> features.add(new KarateFeatureInfo(f, "File2")));
         else
@@ -334,7 +343,7 @@ public class KarateMerger {
         List<String> backgrounds = extractBackgrounds(features);
         if (!backgrounds.isEmpty()) {
             if (config.isMergeDuplicateBackgrounds()) {
-                merged.append(mergeBackgrounds(backgrounds)).append("\n");
+                merged.append(mergeBackgrounds(backgrounds, b)).append("\n");
             } else {
                 merged.append(backgrounds.get(0)).append("\n");
                 if (backgrounds.size() > 1) b.addWarning("檢測到多個Background，僅使用第一個");
@@ -454,17 +463,28 @@ public class KarateMerger {
         return backgrounds;
     }
 
-    private String mergeBackgrounds(List<String> backgrounds) {
+    private String mergeBackgrounds(List<String> backgrounds, MergeResult.Builder b) {
         if (backgrounds.isEmpty()) return "";
         if (backgrounds.size() == 1) return backgrounds.get(0);
 
         StringBuilder merged = new StringBuilder("Background:\n");
         List<String> variables = new ArrayList<>(), steps = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String firstUrl = null;
 
         for (String bg : backgrounds) {
             for (String line : bg.split("\n")) {
                 String t = line.trim();
-                if (t.isEmpty() || t.equals("Background:")) continue;
+                if (t.isEmpty() || t.equals("Background:") || t.matches("^#\\d+\\s*$")) continue;
+                if (!seen.add(t)) continue;             // 兩個檔案常有相同的 * url
+                if (t.matches("^(\\*|Given)\\s+url\\b.*")) {
+                    // Background 只能有一個基底位址，後面的會蓋掉前面的
+                    if (firstUrl != null) {
+                        b.addWarning("兩個檔案的 Background url 不同，保留 " + firstUrl + "，略過 " + t);
+                        continue;
+                    }
+                    firstUrl = t;
+                }
                 if (t.matches("^(Given|When|Then|And|But)\\s+.*")) steps.add("  " + line);
                 else variables.add("  " + line);
             }
@@ -563,7 +583,8 @@ public class KarateMerger {
         return scenarios;
     }
 
-    private void performSyntaxValidation(String mergedContent, MergeResult.Builder b) {
+    /** @return 語法是否正確（只檢查語法，不會發送請求） */
+    private boolean performSyntaxValidation(String mergedContent, MergeResult.Builder b) {
         System.out.println(" 執行語法驗證...");
         KarateExecutor.ExecutionResult r = executor.validateSyntax(mergedContent, "merged_feature");
         b.syntaxValidationResult(r);
@@ -573,6 +594,7 @@ public class KarateMerger {
         }
         if (r.hasWarnings()) r.getWarnings().forEach(b::addWarning);
         System.out.println(r.getSummary());
+        return r.isSyntaxValid();
     }
 
     /**

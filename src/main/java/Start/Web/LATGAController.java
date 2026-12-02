@@ -85,12 +85,12 @@ public class LATGAController {
 
         try {
             // 步驟1: 驗證輸入
-            System.out.println(" 步驟1: 輸入驗證...");
+            System.out.println(" [PREP] Validate input...");
             validateInput(files, mode);
             System.out.println(" 輸入驗證通過");
 
             // 步驟2: 檔案轉換
-            System.out.println(" 步驟2: 檔案轉換...");
+            System.out.println(" [PREP] Convert files...");
             List<FileData> fileDataList = convertMultipartFiles(files);
             System.out.println(" 檔案轉換完成 - " + fileDataList.size() + " 檔案");
 

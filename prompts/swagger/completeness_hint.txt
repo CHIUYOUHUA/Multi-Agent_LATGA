@@ -1,0 +1,24 @@
+%% ======================================================================
+%% swagger/completeness_hint.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：LLM 失敗時的備用提示。
+%% 什麼時候送：目前沒有程式呼叫，不會送出（SwaggerCompletenessChecker 沒有被建立）。
+%% 程式：SwaggerCompletenessChecker.buildFallbackHint()
+%% ======================================================================
+%% ▼ head：開頭。
+<<<head>>>
+/* ════════════════════════════════════════════════════════════
+   LATGA-HINT: Swagger 補強未能自動完成，以下已知缺陷請注意
+   ★ 重要：即使 Swagger 有以下缺陷，仍必須生成足量 Scenario：
+      正向 Scenario（2xx）: 每個有路徑參數的端點 ≥ 10 筆 Examples
+      負向 Scenario（4xx）: 每個有路徑參數的端點 ≥ 5  筆 Examples
+   ★ 以下缺陷請用「最寬鬆假設」推論，不得減少 Scenario 數量：
+
+%% ▼ issue：每個問題：{{location}} 位置，{{description}} 說明。
+<<<issue>>>
+   [HIGH] {{location}} — {{description}}
+         → 假設此端點支援標準 4xx 回應（400/404/422），照常生成正向+負向 Scenario
+
+%% ▼ tail：結尾。
+<<<tail>>>
+   ════════════════════════════════════════════════════════════ */
+

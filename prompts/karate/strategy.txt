@@ -1,0 +1,92 @@
+%% ======================================================================
+%% karate/strategy.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：告訴 LLM 每個端點要用等價劃分、只能列舉，還是沒有參數。
+%% 什麼時候送：每次生成（C1～C6），接在 karate/generation part01 後面。
+%% 程式：SwaggerConstraintAnalyzer.buildStrategyPrompt()（generateInitialContent 呼叫）
+%% 輸入：全部來自 上傳的 Swagger 檔（例如 openapi.json）：程式讀每個端點的參數和限制（minimum、maxLength、enum、pattern…）後分類，不呼叫 LLM。
+%% ======================================================================
+%% ▼ part01：總數。{{value1}} 端點總數、{{epCount}} 可等價劃分、{{enumCount}} 只能列舉、{{noneCount}} 沒有參數。
+<<<part01>>>
+
+【端點測試策略（依 Swagger 約束分析，必須按策略生成 Scenario）】
+
+端點總計 {{value1}} 個：等價劃分 {{epCount}} 個 / 列舉覆蓋 {{enumCount}} 個 / 無參數 {{noneCount}} 個
+
+
+%% ▼ part02：「可等價劃分」區塊標題，有這類端點才送。
+<<<part02>>>
+━━ 策略 A：等價劃分（有明確約束）━━
+以下端點參數有 enum / min-max / minLength-maxLength / pattern 等約束，
+必須同時生成（數量規則同前面的【每個有參數端點】規則，至少 5 正 5 負）：
+  ✅ 正向 Scenario Outline：Examples 放至少 5 個合法邊界值（valid class）
+  ✅ 4xx 負向 Scenario Outline：Examples 放至少 5 個違反約束的值（invalid class）
+     負向斷言：Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+
+%% ▼ part03：這類端點每個一次。{{s_endpointKey}} = Swagger 的「方法 路徑」。
+<<<part03>>>
+  • {{s_endpointKey}}
+
+%% ▼ part04：{{value1}} = 這個端點在 Swagger 有限制的參數名稱。
+<<<part04>>>
+    有約束參數：{{value1}}
+
+%% ▼ part05：{{value1}} = 這個端點在 Swagger 沒有限制的參數名稱。
+<<<part05>>>
+    無約束參數（Examples 放代表性值即可）：{{value1}}
+
+%% ▼ part06：{{s_rationale}} = 程式分類的理由。
+<<<part06>>>
+    原因：{{s_rationale}}
+
+%% ▼ part07：「可等價劃分」區塊結尾。
+<<<part07>>>
+
+
+%% ▼ part08：「只能列舉」區塊標題，有這類端點才送。
+<<<part08>>>
+━━ 策略 B：列舉覆蓋（無明確約束，以覆蓋率優先）━━
+以下端點的參數沒有 enum / min-max 等約束，無法用「違反約束」的方式定義無效值，
+但數量規則跟前面【每個有參數端點】規則一樣，一樣至少 5 正 5 負，只是挑值方式不同。
+沒有上下限就沒有邊界，這類參數用等價劃分和列舉，不用測邊界值：
+  ✅ 正向 Scenario Outline：Examples 放至少 5 個代表性正向值（真實可能存在的值）
+  ✅ 4xx 負向 Scenario Outline：Examples 放至少 5 個「明顯無效/不存在」的值，例如：
+     不存在的資源名稱、超長亂碼字串、純數字（若預期是文字）等，
+     用多種不同方式製造「明顯有問題的值」，不需要知道真正的 enum 內容
+     （特殊符號和空白字元放不進 Examples，程式會另外產生）
+     負向斷言：Then match [400, 401, 403, 404, 405, 406, 409, 410, 413, 414, 415, 422, 429, 431] contains responseStatus
+  Swagger 有寫 type 時可以測型別錯誤（數字參數傳字母）；沒寫 type 就不要測。
+
+%% ▼ part09：這類端點每個一次。{{s_endpointKey}} = Swagger 的「方法 路徑」。
+<<<part09>>>
+  • {{s_endpointKey}}
+
+%% ▼ part10：{{value1}} = 沒有限制的參數名稱。
+<<<part10>>>
+    無約束參數：{{value1}} → 5 個代表性正向值 + 5 個明顯無效值
+
+%% ▼ part11：{{s_rationale}} = 程式分類的理由。
+<<<part11>>>
+    原因：{{s_rationale}}
+
+%% ▼ part12：「只能列舉」區塊結尾。
+<<<part12>>>
+
+
+%% ▼ part13：「沒有參數」區塊標題，有這類端點才送。
+<<<part13>>>
+━━ 策略 C：無參數端點━━
+以下端點沒有任何路徑或查詢參數，只需一個正向 Scenario（非 Outline）：
+
+%% ▼ part14：這類端點每個一次。{{s_endpointKey}} = Swagger 的「方法 路徑」。
+<<<part14>>>
+  • {{s_endpointKey}}
+
+%% ▼ part15：「沒有參數」區塊結尾。
+<<<part15>>>
+
+
+%% ▼ part16：最後的總結指示（固定文字）。
+<<<part16>>>
+【覆蓋率原則】每個端點至少一個 Scenario，不得遺漏任何端點。
+
+

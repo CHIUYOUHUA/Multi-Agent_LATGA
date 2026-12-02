@@ -260,6 +260,12 @@ public class ModeRunner {
             System.out.println("   已加入生成的 Gherkin 檔案：" + gherkinFile.getFileName());
         }
 
+        // 和 structural 用同樣的預設驗證等級，兩個模式才能比較
+        if (customPrompt == null || customPrompt.trim().isEmpty()) {
+            System.out.println("   啟動 Karate Generator GPT...");
+            karateGeneratorGPT.execute("behavioral", allFilesForKarate);
+            return;
+        }
         System.out.println("   啟動 Karate Generator GPT (含自定義指令)...");
         karateGeneratorGPT.execute("behavioral", allFilesForKarate, customPrompt);
     }

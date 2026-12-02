@@ -1,0 +1,57 @@
+%% ======================================================================
+%% swagger/repair_patches.txt（%% 開頭的行是註解，程式讀檔時會拿掉，不會送給 LLM）
+%% 用途：依使用者的回答產生要寫回 Swagger 的修改。
+%% 什麼時候送：前端選 EditorGPT Mode 上傳 Swagger 時（Swagger Repair Assistant）；實驗 C0～C6 不會用到。
+%% 程式：SwaggerRepairService.generateBatchPatches()
+%% ======================================================================
+%% ▼ part01：每個回答過的問題一次：{{q_id}} {{q_category}} {{q_location}} 題號、類別、位置；{{value4}} 參數名稱（沒有時用 shared/fragments 的 whole_operation）；{{value5}} 使用者的回答。
+<<<part01>>>
+---
+id: {{q_id}}
+category: {{q_category}}
+location: {{q_location}}
+paramName: {{value4}}
+使用者回答: {{value5}}
+
+%% ▼ part02：{{value1}} = 這個參數目前的 schema（JSON）。
+<<<part02>>>
+目前 schema: {{value1}}
+
+%% ▼ part03：{{value1}} = 這個操作目前的 responses（JSON）。
+<<<part03>>>
+目前 responses: {{value1}}
+
+%% ▼ part04：{{sb}} = 上面 part01～03 組好的內容。
+<<<part04>>>
+你是 OpenAPI/JSON Schema 專家。以下是一批 Swagger 修復題目，每題使用者都已經回答。
+請針對每一題生成「需要修改的 patch 內容」，並用一個 JSON 物件回傳所有結果，
+key 是題目 id（如 "Q1"），value 是該題要套用的 patch，格式依 category 規定如下：
+
+- category = MISSING_DESCRIPTION
+  → value 是純文字字串（最終要填入的 description）
+
+- category = MISSING_RESPONSE_CODE
+  → value 是物件，key 是狀態碼字串（如 "404"），value 是 {"description":"..."}
+  → 只放使用者回答提到、且「目前 responses」裡還沒有的狀態碼
+
+- category = MISSING_SCHEMA
+  → value 是完整 JSON schema 物件，例如：
+    {"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}
+
+- 其他（MISSING_ENUM / INVALID_TYPE / WRONG_FORMAT / MISSING_EXAMPLE / OTHER）
+  → value 是 schema patch 物件，只放需要新增/修改的欄位
+  → 真的要刪除某欄位才設為 JSON null（例如 "format": null），不想動的欄位完全不要出現
+  → 數值範圍描述（如「數值要在 1 到 100 之間」）要輸出 minimum/maximum，不要塞進 enum
+  → ★ 不要刪除既有的 enum：若目前已有 enum 但新答案是範圍描述，只要輸出 minimum/maximum 即可，
+    不需要也不要輸出 "enum": null —— 程式會自動保留 enum 裡原本合法的值，
+    只把超出新範圍的壞值取樣替換成範圍內的新值
+  → 永遠不要讓 minimum > maximum
+
+★ 只生成「真的能判斷出具體值」的題目；若某題答案無法判斷出具體值，可以省略該題（不要硬掰）
+★ 絕對不要輸出整份 Swagger，只輸出最外層的 JSON 物件本身，不要 markdown code fence、不要任何說明文字
+
+【題目清單】
+{{sb}}
+【輸出範例】
+{"Q1":"資源的顯示名稱，3-20 字元","Q2":{"type":"integer","minimum":1,"maximum":100},"Q3":{"404":{"description":"Resource not found"}}}
+
