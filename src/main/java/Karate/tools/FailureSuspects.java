@@ -169,6 +169,15 @@ public final class FailureSuspects {
     private static void flatten(String key, Object value, Map<String, String> out) {
         if (value instanceof Map<?, ?> m && !m.isEmpty()) {
             m.forEach((k, v) -> flatten(key + "." + k, v, out));
+        } else if (value instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(x -> x instanceof Map<?, ?>)) {
+            // 物件陣列（例如 schedule）：每個欄位一個值，像 schedule[].endPeriod=10；好幾個元素的值用「,」接起來
+            Map<String, String> parts = new LinkedHashMap<>();
+            for (Object item : list) {
+                Map<String, String> one = new LinkedHashMap<>();
+                flatten(key + "[]", item, one);
+                one.forEach((k, v) -> parts.merge(k, v, (a, b) -> a + "," + b));
+            }
+            out.putAll(parts);
         } else {
             out.put(key, String.valueOf(value));
         }

@@ -131,6 +131,22 @@ class PairwiseDecisionsTest {
     }
 
     @Test
+    void negationOnlyFlipsWhenItIsRightBeforeThePhrase() {
+        String swagger = """
+                {"openapi":"3.0.0","paths":{"/c":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object",
+                  "properties":{"startDate":{"type":"string","format":"date"},
+                                "endDate":{"type":"string","format":"date","description":"不可空白，且必須晚於 startDate"},
+                                "minFee":{"type":"number"},
+                                "maxFee":{"type":"number","description":"must not be less than minFee"}}}}}},
+                  "responses":{"201":{"description":"ok"}}}}}}
+                """;
+        SwaggerSpec spec = SwaggerSpec.parse(swagger);
+        List<String> found = ParamDependencies.find(spec).stream().map(ParamDependencies.Dependency::text).toList();
+        assertTrue(found.contains("startDate < endDate"), "「不可空白」的「不」不能把「晚於」反過來：" + found);
+        assertTrue(found.contains("minFee <= maxFee"), "must not be less than 是 ≥：" + found);
+    }
+
+    @Test
     void aWholeBodyInOneCellIsComparedFieldByField() throws Exception {
         java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("suspects");
         String report = """

@@ -654,8 +654,10 @@ public final class ParamHttpVerifier {
             // 反過來大一格
             Map<String, String> over = shifted(base, high, ParamDependencies.shift(high, lv, -1), low, ParamDependencies.shift(low, hv, 1));
             String overStatus = null;
+            String equalStatus = null;    // 反過來那一列送不出去時，狀態看相等這一列
             if (over != null) {
-                String why = high.name + ": 依賴 " + rule + "，反過來大一格";
+                String changed = changedName(base, over, high, low);
+                String why = changed + ": 依賴 " + rule + "，反過來大一格";
                 Resp resp = send(ep, over);
                 result.put("reversedStatus", resp.status);
                 if (resp.envIssue()) {
@@ -668,7 +670,7 @@ public final class ParamHttpVerifier {
                     keepNegative(ep, over, why, "dependency", resp);
                     overStatus = resp.server() ? DEP_CONFIRMED : DEP_SUSPECT;
                 } else {
-                    judge(ep, over, high.name + ": " + ParamCandidateFinder.TO_JUDGE + "，依賴 " + rule + "，反過來大一格", resp);
+                    judge(ep, over, changed + ": " + ParamCandidateFinder.TO_JUDGE + "，依賴 " + rule + "，反過來大一格", resp);
                     overStatus = DEP_UNCONFIRMED;
                 }
             }
@@ -676,7 +678,8 @@ public final class ParamHttpVerifier {
             // 兩邊相等
             Map<String, String> equal = shifted(base, high, lv, low, hv);
             if (equal != null) {
-                String why = high.name + ": 依賴 " + rule + "，兩邊相等";
+                String changed = changedName(base, equal, high, low);
+                String why = changed + ": 依賴 " + rule + "，兩邊相等";
                 Resp resp = send(ep, equal);
                 result.put("equalStatus", resp.status);
                 if (resp.envIssue()) {
@@ -685,26 +688,37 @@ public final class ParamHttpVerifier {
                     if (resp.client()) {
                         addRow(ep, TestRow.NEG_4XX, equal, why);
                         report.confirmed++;
+                        equalStatus = DEP_CONFIRMED;
                     } else if (resp.server() || stated) {
                         keepNegative(ep, equal, why, "dependency", resp);
                         if (!resp.server()) overStatus = DEP_SUSPECT;
+                        else equalStatus = DEP_CONFIRMED;
                     } else {
-                        judge(ep, equal, high.name + ": " + ParamCandidateFinder.TO_JUDGE + "，" + why.substring(why.indexOf("依賴")), resp);
+                        judge(ep, equal, changed + ": " + ParamCandidateFinder.TO_JUDGE + "，" + why.substring(why.indexOf("依賴")), resp);
+                        equalStatus = DEP_UNCONFIRMED;
                     }
                 } else if (Boolean.FALSE.equals(d.strict()) && (resp.ok() || stated)) {
                     // 說明寫了可以相等：預期接受；被拒絕是規格和 API 不一致，不交給 Agent 改值
                     addRow(ep, TestRow.POSITIVE, equal, "");
-                    if (resp.ok()) report.confirmed++;
-                    else {
+                    if (resp.ok()) {
+                        report.confirmed++;
+                        equalStatus = DEP_CONFIRMED;
+                    } else {
                         (resp.server() ? report.apiBugs : report.specMismatches).add(ep.key + " " + equal + "：" + why + "，說明寫可以相等，API 卻回 " + resp.status);
                         overStatus = resp.server() ? overStatus : DEP_SUSPECT;
                     }
                 } else {
-                    judge(ep, equal, high.name + ": " + ParamCandidateFinder.TO_JUDGE + "，" + why.substring(why.indexOf("依賴")), resp);
+                    judge(ep, equal, changed + ": " + ParamCandidateFinder.TO_JUDGE + "，" + why.substring(why.indexOf("依賴")), resp);
+                    equalStatus = DEP_UNCONFIRMED;
                 }
             }
-            result.put("status", overStatus == null ? DEP_NOT_CHECKED : overStatus);
+            result.put("status", overStatus != null ? overStatus : equalStatus != null ? equalStatus : DEP_NOT_CHECKED);
         }
+    }
+
+    /** shifted() 實際改的是哪個欄位（大的一邊不合自己的約束時改的是小的一邊），寫進測試列的原因 */
+    private static String changedName(Map<String, String> base, Map<String, String> row, ParamConstraint high, ParamConstraint low) {
+        return java.util.Objects.equals(row.get(high.name), base.get(high.name)) ? low.name : high.name;
     }
 
     /** 大的一邊改成 highValue；它不符合自己的約束時改小的一邊成 lowValue；都不行回傳 null。 */

@@ -148,7 +148,9 @@ public final class ParamDependencies {
         for (ParamConstraint owner : params) {
             for (String sentence : sentences(owner.description)) {
                 List<Mention> mentions = mentions(sentence, params, owner);
-                Mention other = mentions.stream().filter(x -> x.param != owner).findFirst().orElse(null);
+                // 不同層有同名欄位時（startDate 和 schedule[].startDate），先用和自己同一層的
+                Mention other = mentions.stream().filter(x -> x.param != owner && sameLevel(x.param, owner)).findFirst()
+                        .orElse(mentions.stream().filter(x -> x.param != owner).findFirst().orElse(null));
                 if (other == null) continue;
                 Mention ownerMention = mentions.stream().filter(x -> x.param == owner).findFirst().orElse(null);
                 // 說明裡自己的名字寫在後面：主詞是先出現的那個
@@ -166,10 +168,15 @@ public final class ParamDependencies {
                 if (SwaggerSpec.Endpoint.OPERATION_SCOPE.equals(scope.getKey()) == false)
                     mentions.removeIf(x -> !prefix(x.param).equals(scope.getKey()));
                 if (mentions.size() < 2) continue;
-                Mention s = mentions.get(0);
-                Mention o = mentions.stream().filter(x -> x.param != s.param && sameLevel(x.param, s.param)).findFirst().orElse(null);
-                if (o == null) continue;
-                add(out, ep, s.param, o.param, sentence, s.end);
+                // 主詞是最先出現的名稱；同一個位置可能對到不同層的同名欄位，取第一個有同層對象的
+                int first = mentions.get(0).start;
+                for (Mention s : mentions) {
+                    if (s.start != first) break;
+                    Mention o = mentions.stream().filter(x -> x.start > s.start && x.param != s.param && sameLevel(x.param, s.param)).findFirst().orElse(null);
+                    if (o == null) continue;
+                    add(out, ep, s.param, o.param, sentence, s.end);
+                    break;
+                }
             }
         }
         return out;
@@ -208,12 +215,23 @@ public final class ParamDependencies {
                 rel = p.rel;
             }
         }
-        // 句型表沒有的否定寫法：「must not be less than」「不應該小於」，前面緊接著否定詞就反過來
-        if (rel != null && NEGATION.matcher(text.substring(Math.max(0, best - NEGATION_WINDOW), best)).find()) rel = negate(rel);
+        // 句型表沒有的否定寫法：「must not be less than」「不應該小於」，前面緊接著否定詞就反過來。
+        // 否定詞和句型之間只能是助動詞（be、should、應該、能…），「不可空白，且必須晚於」的「不」屬於別的子句，不算
+        if (rel != null && negatedRightBefore(text.substring(Math.max(0, best - NEGATION_WINDOW), best))) rel = negate(rel);
         return rel;
     }
 
+    private static boolean negatedRightBefore(String window) {
+        Matcher m = NEGATION.matcher(window);
+        int end = -1;
+        while (m.find()) end = m.end();
+        return end >= 0 && NEGATION_GAP.matcher(window.substring(end)).matches();
+    }
+
     private static final Pattern NEGATION = Pattern.compile("(?<![a-z])(not|never|cannot)(?![a-z])|n't|不|勿|禁止");
+    /** 否定詞和句型之間允許的字：空白和助動詞 */
+    private static final Pattern NEGATION_GAP = Pattern.compile(
+            "\\s*(?:(?:be|is|are|should|must|shall|can|will|能|得|可|應該|應|會|要|該|准|許)\\s*)*");
     /** 否定詞和句型之間最多隔幾個字（must not be less than） */
     private static final int NEGATION_WINDOW = 12;
 
@@ -369,7 +387,8 @@ public final class ParamDependencies {
             return switch (kind(p)) {
                 case "number" -> {
                     BigDecimal v = new BigDecimal(value);
-                    BigDecimal step = "integer".equals(p.type) || v.stripTrailingZeros().scale() <= 0 ? BigDecimal.ONE : new BigDecimal("0.01");
+                    // integer 一格是 1；number 可以有小數，一格是 0.01，才會緊貼著邊界
+                    BigDecimal step = "integer".equals(p.type) ? BigDecimal.ONE : new BigDecimal("0.01");
                     yield v.add(step.multiply(BigDecimal.valueOf(steps))).stripTrailingZeros().toPlainString();
                 }
                 case "date" -> inDateRange(LocalDate.parse(value).plusDays(steps).getYear()) ? LocalDate.parse(value).plusDays(steps).toString() : null;
