@@ -704,6 +704,8 @@ public class KarateGeneratorGPT {
         }
         ctx.confirmedParams = report.table.confirmed();
         ctx.paramBases = report.bases;
+        // 微服務的跨服務測試（SDG）要用真的被 API 接受過的請求，所以把基準列也記下來
+        ctx.metrics.put("bLine", "bases", report.bases);
         ctx.verifiedParams = report.table;
         ctx.metrics.put("bLine", "dependencies", report.dependencies);
         ctx.metrics.put("bLine", "dependencyCandidates", report.dependencyCandidates);

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import micro.common.ApiException;
 import micro.common.Check;
 import micro.common.Downstream;
+import micro.common.Faults;
 import micro.common.Services;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -33,10 +34,12 @@ public class StudentController {
 
     private final StudentStore store;
     private final Services services;
+    private final Faults faults;
 
-    public StudentController(StudentStore store, Services services) {
+    public StudentController(StudentStore store, Services services, Faults faults) {
         this.store = store;
         this.services = services;
+        this.faults = faults;
     }
 
     @GetMapping
@@ -88,6 +91,8 @@ public class StudentController {
     public void delete(@PathVariable String studentId) {
         String id = Check.matches(studentId, "studentId", STUDENT_ID);
         store.get(id);
+        // 埋入的錯誤 M03：刪除前沒有問選課服務，還有修課中的課也刪掉
+        if (faults.on("M03")) { store.delete(id); return; }
         // 跨服務：選課紀錄在選課服務，要先問它這個學生還有沒有修課中的課
         Downstream.Reply r = Downstream.get("選課", services.enrollments, "/internal/enrollments?status=enrolled&studentId=" + id);
         if (!r.ok()) throw ApiException.unavailable("選課服務暫時無法使用");
@@ -109,7 +114,8 @@ public class StudentController {
         }
 
         f.put("department", Check.oneOf(b, "department", true, DEPARTMENTS));
-        f.put("grade", Check.integer(b, "grade", true, 1, 4));
+        // 埋入的錯誤 M13（單一服務本身的錯）：年級上限寫錯，4 年級被拒絕
+        f.put("grade", Check.integer(b, "grade", true, 1, faults.on("M13") ? 3 : 4));
 
         JsonNode contact = Check.object(b, "contact", false);
         if (contact != null) f.put("contact", contact(contact));

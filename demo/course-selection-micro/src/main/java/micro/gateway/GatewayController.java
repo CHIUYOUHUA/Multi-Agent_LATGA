@@ -1,6 +1,7 @@
 package micro.gateway;
 
 import jakarta.servlet.http.HttpServletRequest;
+import micro.common.Faults;
 import micro.common.Services;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -40,10 +41,15 @@ public class GatewayController {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
-    private final Services services;
+    /** 埋入的錯誤 M07 用：少了「後面還有東西」的部分，/api/courses/1/enrollments/3 不會轉到選課服務 */
+    private static final Pattern ENROLLMENTS_COLLECTION_ONLY = Pattern.compile("^/api/courses/[^/]+/enrollments$");
 
-    public GatewayController(Services services) {
+    private final Services services;
+    private final Faults faults;
+
+    public GatewayController(Services services, Faults faults) {
         this.services = services;
+        this.faults = faults;
     }
 
     /** gateway 的 health：每個服務都正常才是 UP。 */
@@ -83,6 +89,8 @@ public class GatewayController {
         HttpRequest.Builder out = HttpRequest.newBuilder(URI.create(target + path + (query == null ? "" : "?" + query)))
                 .timeout(TIMEOUT);
         for (String h : FORWARDED_HEADERS) {
+            // 埋入的錯誤 M08：沒有轉送 X-Request-Id，選課服務一律回 400
+            if (faults.on("M08") && "X-Request-Id".equals(h)) continue;
             String v = request.getHeader(h);
             if (v != null) out.header(h, v);
         }
@@ -100,13 +108,16 @@ public class GatewayController {
             Thread.currentThread().interrupt();
             return error(HttpStatus.SERVICE_UNAVAILABLE, "服務暫時無法使用");
         }
+        // 埋入的錯誤 M09：下游回 404 時 gateway 轉成 502
+        if (faults.on("M09") && r.statusCode() == 404) return error(HttpStatus.BAD_GATEWAY, "下游服務錯誤");
         HttpHeaders headers = new HttpHeaders();
         r.headers().firstValue("Content-Type").ifPresent(v -> headers.set("Content-Type", v));
         return new ResponseEntity<>(r.body(), headers, r.statusCode());
     }
 
     private String route(String path) {
-        if (ENROLLMENTS.matcher(path).matches()) return services.enrollments;
+        // 埋入的錯誤 M07：路由規則寫錯，選課的單筆路徑被轉到課程服務
+        if ((faults.on("M07") ? ENROLLMENTS_COLLECTION_ONLY : ENROLLMENTS).matcher(path).matches()) return services.enrollments;
         if (COURSES.matcher(path).matches()) return services.courses;
         if (STUDENTS.matcher(path).matches()) return services.students;
         return null;

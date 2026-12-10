@@ -1,0 +1,185 @@
+package Karate.micro;
+
+import Karate.tools.SwaggerSpec;
+import org.junit.jupiter.api.Test;
+
+import java.util.AbstractMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MicroserviceTest {
+
+    private static final String STUDENTS = """
+            {"openapi":"3.0.0","servers":[{"url":"http://localhost:9101"}],"paths":{
+              "/api/students":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object",
+                 "required":["studentId","name"],"properties":{"studentId":{"type":"string","pattern":"^[A-Z]\\\\d{8}$"},"name":{"type":"string"}}}}}},
+                 "responses":{"201":{"description":"ok"},"400":{"description":"bad"}}}},
+              "/api/students/{studentId}":{"parameters":[{"name":"studentId","in":"path","required":true,"schema":{"type":"string"}}],
+                 "get":{"responses":{"200":{"description":"ok"},"404":{"description":"no"}}},
+                 "delete":{"responses":{"204":{"description":"ok"},"404":{"description":"no"},"409":{"description":"in use"}}}}}}
+            """;
+
+    private static final String ENROLLMENTS = """
+            {"openapi":"3.0.0","servers":[{"url":"http://localhost:9103"}],"paths":{
+              "/api/courses/{courseId}/enrollments":{"parameters":[{"name":"courseId","in":"path","required":true,"schema":{"type":"integer"}}],
+                 "post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object","required":["studentId"],
+                   "properties":{"studentId":{"type":"string"},"note":{"type":"string"}}}}}},
+                   "responses":{"201":{"description":"ok"},"404":{"description":"no"}}}},
+              "/api/courses/{courseId}/enrollments/{enrollmentId}":{"parameters":[
+                 {"name":"courseId","in":"path","required":true,"schema":{"type":"integer"}},
+                 {"name":"enrollmentId","in":"path","required":true,"schema":{"type":"integer"}}],
+                 "delete":{"responses":{"204":{"description":"ok"}}}}}}
+            """;
+
+    private static final String GATEWAY = STUDENTS.replace("9101", "9100");
+
+    private static final String ODG = """
+            {"nodes":[{"id":1,"label":"POST /api/students"},{"id":2,"label":"GET /api/students/{studentId}"},
+                      {"id":3,"label":"POST /api/courses/{courseId}/enrollments"}],
+             "edges":[{"from":2,"to":1,"label":"StudentId"},{"from":3,"to":1,"label":"StudentId"}]}
+            """;
+
+    @Test
+    void serviceNameComesFromTheFileName() {
+        assertEquals("students", MicroTargets.serviceName("students.json"));
+        assertEquals("courses", MicroTargets.serviceName("C:\\x\\openapi-courses.yaml"));
+        assertEquals("order-service", MicroTargets.serviceName("Order_Service.swagger.json"));
+    }
+
+    @Test
+    void bothMeansGatewayPlusEveryService() {
+        Map<String, String> services = new LinkedHashMap<>();
+        services.put("students.json", STUDENTS);
+        services.put("enrollments.json", ENROLLMENTS);
+        List<MicroTargets.Target> t = MicroTargets.plan(new AbstractMap.SimpleEntry<>("gateway.json", GATEWAY), services, ODG,
+                MicroTargets.Where.BOTH);
+        assertEquals(List.of("gateway", "students", "enrollments"), t.stream().map(MicroTargets.Target::name).toList());
+        assertEquals("http://localhost:9100", t.get(0).serverUrl());
+        // 學生服務的 ODG 只留自己的操作和兩端都在的邊
+        assertTrue(t.get(1).odg().contains("GET /api/students/{studentId}"));
+        assertFalse(t.get(1).odg().contains("enrollments"));
+        assertEquals(1, MicroTargets.read(t.get(1).odg()).path("edges").size());
+        // 選課服務只有一個節點，邊都不在
+        assertEquals(0, MicroTargets.read(t.get(2).odg()).path("edges").size());
+    }
+
+    @Test
+    void missingInputsAreReported() {
+        assertThrows(IllegalArgumentException.class, () -> MicroTargets.plan(null, Map.of("s.json", STUDENTS), null, MicroTargets.Where.GATEWAY));
+        assertThrows(IllegalArgumentException.class, () -> MicroTargets.plan(new AbstractMap.SimpleEntry<>("g.json", GATEWAY), Map.of(), null,
+                MicroTargets.Where.SERVICES));
+        assertThrows(IllegalArgumentException.class, () -> MicroTargets.Where.parse("nowhere"));
+        assertEquals(MicroTargets.Where.BOTH, MicroTargets.Where.parse(null));
+    }
+
+    @Test
+    void referenceIsInferredFromTheResourceIdName() {
+        ServiceDependencyGraph g = ServiceDependencyGraph.infer(specs());
+        assertEquals(1, g.edges().size());
+        ServiceDependencyGraph.Edge e = g.edges().get(0);
+        assertEquals("enrollments", e.from());
+        assertEquals("POST /api/courses/{courseId}/enrollments", e.operation());
+        assertEquals("studentId", e.param());
+        assertEquals("students", e.to());
+        assertEquals("/api/students/{studentId}", e.resource());
+    }
+
+    @Test
+    void sdgFileAddsCallsAndWinsOverInference() {
+        ServiceDependencyGraph file = ServiceDependencyGraph.parse("""
+                {"dependencies":[
+                  {"from":"enrollments","operation":"POST /api/courses/{courseId}/enrollments","param":"studentId","to":"students","resource":"/api/students/{studentId}"},
+                  {"from":"students","operation":"DELETE /api/students/{studentId}","to":"enrollments"}]}
+                """);
+        ServiceDependencyGraph all = file.plus(ServiceDependencyGraph.infer(specs()));
+        assertEquals(2, all.edges().size());
+        assertEquals("sdg", all.edges().get(0).source());
+        assertEquals("call", all.edges().get(1).kind());
+    }
+
+    @Test
+    void eachReferenceGetsExistsDeletedMissingAndInUse() {
+        Map<String, SwaggerSpec> specs = specs();
+        Map<String, Map<String, String>> bases = new LinkedHashMap<>();
+        bases.put("POST /api/students", Map.of("studentId", "B12345678", "name", "a"));
+        bases.put("POST /api/courses/{courseId}/enrollments", Map.of("courseId", "2", "studentId", "B11000001"));
+        ServiceDependencyGraph g = ServiceDependencyGraph.infer(specs);
+        String f = g.feature(op -> specs.values().stream().filter(s -> s.endpoint(op) != null).findFirst().orElse(null),
+                Map.of("students", "http://localhost:9101", "enrollments", "http://localhost:9103"), bases, url -> 404);
+        for (String tag : List.of("@ref-missing", "@ref-exists", "@ref-deleted", "@ref-in-use")) assertTrue(f.contains(tag), tag);
+        assertTrue(f.contains("* set latgaBody.studentId = latgaRefId"));
+        assertTrue(f.contains("'B99999999'"), "不存在的學號：數字換成 9，格式不變");
+        assertTrue(f.contains("And path '/api/courses/2/enrollments/' + latgaCaller.enrollmentId"), "解除參照：刪掉剛建立的選課");
+        assertTrue(f.contains("And path '/api/students/B12345678'"), "自己指定的學號：建立前先刪掉同一筆");
+        assertTrue(g.notes().isEmpty(), g.notes().toString());
+    }
+
+    @Test
+    void noMissingValueWhenEveryCandidateExists() {
+        assertNull(ServiceDependencyGraph.missingValue("B11000001", null, "/api/students/{studentId}", "studentId",
+                "http://x", url -> 200));
+        assertEquals("99999999", ServiceDependencyGraph.missingValue("3", null, "/api/courses/{courseId}", "courseId",
+                "http://x", url -> 404));
+    }
+
+    @Test
+    void pathExpressionsMixValuesAndKarateExpressions() {
+        assertEquals("'/api/courses/' + latgaRefId + '/enrollments'",
+                ServiceDependencyGraph.pathExpr("/api/courses/{courseId}/enrollments", Map.of("courseId", "2"), Map.of("courseId", "latgaRefId")));
+        assertEquals("'/api/students/' + latgaRefId",
+                ServiceDependencyGraph.pathExpr("/api/students/{studentId}", Map.of(), Map.of("studentId", "latgaRefId")));
+        assertEquals("'/api/courses/2/enrollments'",
+                ServiceDependencyGraph.pathExpr("/api/courses/{courseId}/enrollments", Map.of("courseId", "2"), Map.of()));
+    }
+
+    private static Map<String, SwaggerSpec> specs() {
+        Map<String, SwaggerSpec> specs = new LinkedHashMap<>();
+        specs.put("students", SwaggerSpec.parse(STUDENTS));
+        specs.put("enrollments", SwaggerSpec.parse(ENROLLMENTS));
+        assertTrue(specs.values().stream().allMatch(SwaggerSpec::isValid));
+        return specs;
+    }
+
+    @Test
+    void gatewayFaultFailsOnlyThroughTheGateway() {
+        Localization.Row ok = new Localization.Row("x", "1", "GET /api/students/{studentId}", false);
+        Map<String, List<Localization.Row>> base = Map.of(
+                "gateway", List.of(ok),
+                "students", List.of(ok));
+        Map<String, List<Localization.Row>> run = Map.of(
+                "gateway", List.of(new Localization.Row("gateway", "1", "GET /api/students/{studentId}", true)),
+                "students", List.of(ok));
+        Map<String, Set<String>> owners = Map.of("students", Set.of("GET /api/students/{studentId}"));
+        List<Localization.Finding> f = Localization.analyze(base, run, owners);
+        assertEquals("gateway", f.get(0).verdict());
+        assertEquals("gateway", Localization.overall(f));
+
+        run = Map.of(
+                "gateway", List.of(new Localization.Row("gateway", "1", "GET /api/students/{studentId}", true)),
+                "students", List.of(new Localization.Row("students", "1", "GET /api/students/{studentId}", true)));
+        assertEquals("service:students", Localization.overall(Localization.analyze(base, run, owners)));
+    }
+
+    @Test
+    void rowsThatAlreadyFailedAreNotCounted() {
+        Localization.Row bad = new Localization.Row("gateway", "1", "GET /a", true);
+        assertTrue(Localization.analyze(Map.of("gateway", List.of(bad)), Map.of("gateway", List.of(bad)), Map.of()).isEmpty());
+        assertEquals("none", Localization.overall(List.of()));
+    }
+
+    @Test
+    void karatePathExpressionsBecomeTemplates() {
+        assertEquals("/api/courses/{x}/enrollments", Localization.literal("'/api/courses/' + latgaRefId + '/enrollments'"));
+        assertEquals("/api/students/B1", Localization.literal("'/api/students/B1'"));
+    }
+
+    @Test
+    void operationsUseOdgLabels() {
+        assertEquals(Set.of("POST /api/students", "GET /api/students/{studentId}", "DELETE /api/students/{studentId}"),
+                MicroTargets.operations(STUDENTS));
+    }
+}

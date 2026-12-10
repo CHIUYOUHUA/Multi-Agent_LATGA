@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import micro.common.ApiException;
 import micro.common.Check;
 import micro.common.Downstream;
+import micro.common.Faults;
 import micro.common.Services;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,10 +36,14 @@ public class EnrollmentController {
 
     private final EnrollmentStore store;
     private final Services services;
+    private final Faults faults;
+    /** 埋入的錯誤 M02 用：查過存在的學生記起來，之後不再問學生服務 */
+    private final java.util.Set<String> knownStudents = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    public EnrollmentController(EnrollmentStore store, Services services) {
+    public EnrollmentController(EnrollmentStore store, Services services, Faults faults) {
         this.store = store;
         this.services = services;
+        this.faults = faults;
     }
 
     @GetMapping
@@ -62,7 +67,8 @@ public class EnrollmentController {
         String note = Check.text(b, "note", false, 0, MAX_NOTE);
 
         JsonNode course = course(id);
-        requireStudent(studentId);
+        // 埋入的錯誤 M01：沒有檢查參照的學生存不存在（沒有問學生服務）
+        if (!faults.on("M01")) requireStudent(studentId);
         store.checkDuplicateAndCapacity(id, course.path("capacity").asInt(), studentId);
         checkCreditsAndSchedule(course, studentId);
         Map<String, Object> e = store.enroll(id, course.path("capacity").asInt(), studentId, note, request);
@@ -115,9 +121,12 @@ public class EnrollmentController {
 
     /** 學生服務：學生不存在回 404。 */
     private void requireStudent(String studentId) {
+        // 埋入的錯誤 M02：查過存在的學生放在快取，學生刪掉後快取沒有更新，還能選課
+        if (faults.on("M02") && knownStudents.contains(studentId)) return;
         Downstream.Reply r = Downstream.get("學生", services.students, "/api/students/" + studentId);
         if (r.status() == 404) throw ApiException.notFound("找不到學生 " + studentId);
         if (!r.ok()) throw ApiException.unavailable("學生服務暫時無法使用");
+        if (faults.on("M02")) knownStudents.add(studentId);
     }
 
     /** 同學期的學分上限和上課時段衝突，要用到這個學生其他課的資料，一門一門問課程服務。 */
@@ -142,6 +151,19 @@ public class EnrollmentController {
 
     /** 通知服務（系統外的寄信平台）：寄不出去不影響選課結果，只記在 log。 */
     private void notifyEnrolled(String studentId, JsonNode course) {
+        // 埋入的錯誤 M10：通知服務（外部）停掉時沒有處理，選課直接回 500（應該照樣成功）
+        if (faults.on("M10")) {
+            Downstream.Reply r;
+            try {
+                r = Downstream.post("通知", services.notifier, "/api/notifications", Map.of(
+                    "to", studentId, "subject", "選課成功", "message", "已選修 " + course.path("code").asText()));
+            } catch (ApiException e) {
+                throw new IllegalStateException("通知服務連不上", e);
+            }
+            if (!r.ok()) throw new IllegalStateException("通知服務回 " + r.status());
+            return;
+        }
+
         try {
             Downstream.Reply r = Downstream.post("通知", services.notifier, "/api/notifications", Map.of(
                     "to", studentId,

@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title th:text="${title}">LATGA Microservice Testing</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        .steps { display: flex; gap: 0; margin-bottom: 1.5rem; counter-reset: step; }
+        .steps li { list-style: none; flex: 1; text-align: center; position: relative; color: #6c757d; font-size: .9rem; }
+        .steps li::before { counter-increment: step; content: counter(step); display: block; width: 2rem; height: 2rem; line-height: 2rem;
+            margin: 0 auto .4rem; border-radius: 50%; background: #e9ecef; color: #495057; font-weight: 600; position: relative; z-index: 1; }
+        .steps li:not(:first-child)::after { content: ""; position: absolute; top: 1rem; left: -50%; width: 100%; height: 2px; background: #dee2e6; }
+        .steps li.active { color: #0d6efd; font-weight: 600; }
+        .steps li.active::before { background: #0d6efd; color: #fff; }
+        .steps li.done { color: #198754; }
+        .steps li.done::before { background: #198754; color: #fff; content: "\2713"; }
+        .steps li.done::after, .steps li.active::after { background: #198754; }
+        .target-option { cursor: pointer; border: 2px solid #dee2e6; border-radius: .5rem; padding: 1rem; height: 100%; transition: border-color .15s; }
+        .target-option:hover { border-color: #86b7fe; }
+        .target-option.selected { border-color: #0d6efd; background: #f0f6ff; }
+        .file-row { display: flex; align-items: center; gap: .5rem; font-size: .9rem; padding: .25rem 0; }
+        .file-row .badge { min-width: 5.5rem; }
+        #log { background: #1e1e2e; color: #cdd6f4; font-family: Consolas, monospace; font-size: .85rem; padding: 1rem; border-radius: .5rem;
+            height: 260px; overflow-y: auto; white-space: pre-wrap; }
+        .target-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .3rem .7rem; border-radius: 1rem; background: #e9ecef;
+            margin: 0 .4rem .4rem 0; font-size: .85rem; }
+        .target-chip.running { background: #cfe2ff; color: #084298; }
+        .target-chip.done { background: #d1e7dd; color: #0f5132; }
+        .help { font-size: .85rem; color: #6c757d; }
+    </style>
+</head>
+<body class="bg-light">
+<div class="container py-5" style="max-width: 960px;">
+    <div class="d-flex align-items-center mb-4">
+        <a href="/" class="btn btn-outline-secondary btn-sm me-3"><i class="fas fa-arrow-left"></i> LATGA</a>
+        <div>
+            <h1 class="h3 mb-0"><i class="fas fa-project-diagram text-warning"></i> <span th:text="${title}">LATGA Microservice Testing</span></h1>
+            <div class="text-muted" th:text="${version}">v6 - microservice</div>
+        </div>
+    </div>
+
+    <ol class="steps" id="steps">
+        <li data-step="1">Upload Swaggers</li>
+        <li data-step="2">Where to test</li>
+        <li data-step="3">Generate per target</li>
+        <li data-step="4">Cross-service (SDG)</li>
+        <li data-step="5">Download</li>
+    </ol>
+
+    <form id="microForm">
+        <!-- Step 1 -->
+        <div class="card mb-4">
+            <div class="card-body">
+                <h5 class="card-title"><span class="badge bg-primary me-2">1</span>Upload the system's API documents</h5>
+                <div class="row g-3 mt-1">
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold" for="gateway">Gateway Swagger</label>
+                        <input class="form-control" type="file" id="gateway" accept=".json">
+                        <div class="help">All public paths, server = the gateway. Needed to test from the gateway.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold" for="services">Service Swaggers <span class="text-muted fw-normal">(several)</span></label>
+                        <input class="form-control" type="file" id="services" accept=".json" multiple>
+                        <div class="help">One file per service, server = that service. The file name is the service name (students.json → students).</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold" for="odg">Operation dependency graph (ODG) <span class="text-muted fw-normal">optional</span></label>
+                        <input class="form-control" type="file" id="odg" accept=".json">
+                        <div class="help">RestTestGen ODG for the whole system. Each target gets only its own operations.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold" for="sdg">Service dependency graph (SDG) <span class="text-muted fw-normal">optional</span></label>
+                        <input class="form-control" type="file" id="sdg" accept=".json">
+                        <div class="help">Which service uses which parameter to refer to another service's data. Without it, LATGA infers references from names (studentId ↔ /students/{studentId}).</div>
+                    </div>
+                </div>
+                <div id="fileSummary" class="mt-3"></div>
+            </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="card mb-4">
+            <div class="card-body">
+                <h5 class="card-title"><span class="badge bg-primary me-2">2</span>Where to send the tests</h5>
+                <div class="row g-3 mt-1">
+                    <div class="col-md-4">
+                        <div class="target-option" data-target="gateway">
+                            <div class="fw-semibold"><i class="fas fa-door-open me-1"></i> Gateway</div>
+                            <div class="help mt-1">What users see. One script, all requests go through the gateway.</div>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="target-option" data-target="services">
+                            <div class="fw-semibold"><i class="fas fa-cubes me-1"></i> Each service</div>
+                            <div class="help mt-1">One script per service, sent directly to it. Shows which service is wrong.</div>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="target-option selected" data-target="both">
+                            <div class="fw-semibold"><i class="fas fa-layer-group me-1"></i> Both <span class="badge bg-secondary">default</span></div>
+                            <div class="help mt-1">Gateway plus every service. Fails through the gateway but passes on the service → the gateway is at fault.</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="d-grid mb-4">
+            <button type="submit" class="btn btn-primary btn-lg" id="runBtn"><i class="fas fa-play me-2"></i>Generate microservice tests</button>
+        </div>
+    </form>
+
+    <!-- Steps 3–5 -->
+    <div class="card mb-4 d-none" id="progressCard">
+        <div class="card-body">
+            <h5 class="card-title"><span class="badge bg-primary me-2">3</span>Progress <small class="text-muted" id="elapsed"></small></h5>
+            <div id="targets" class="mb-2"></div>
+            <div id="log"></div>
+            <div id="result" class="mt-3"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const $ = id => document.getElementById(id);
+    let target = 'both';
+    let pollTimer = null;
+
+    document.querySelectorAll('.target-option').forEach(el => el.addEventListener('click', () => {
+        document.querySelectorAll('.target-option').forEach(o => o.classList.remove('selected'));
+        el.classList.add('selected');
+        target = el.dataset.target;
+        refresh();
+    }));
+    ['gateway', 'services', 'odg', 'sdg'].forEach(id => $(id).addEventListener('change', refresh));
+
+    function serviceName(file) {
+        let n = file.replace(/\.(json|ya?ml)$/i, '').replace(/^(openapi|swagger)[-_.]?/i, '').replace(/[-_.]?(openapi|swagger)$/i, '');
+        n = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        return n || 'service';
+    }
+
+    function plannedTargets() {
+        const out = [];
+        if (target !== 'services' && $('gateway').files.length) out.push('gateway');
+        if (target !== 'gateway') for (const f of $('services').files) out.push(serviceName(f.name));
+        return out;
+    }
+
+    function problems() {
+        const p = [];
+        if (target !== 'services' && !$('gateway').files.length) p.push('Testing from the gateway needs the gateway Swagger.');
+        if (target !== 'gateway' && !$('services').files.length) p.push('Testing each service needs the service Swaggers.');
+        return p;
+    }
+
+    function refresh() {
+        const rows = [];
+        if ($('gateway').files.length) rows.push(row('gateway', $('gateway').files[0].name));
+        for (const f of $('services').files) rows.push(row(serviceName(f.name), f.name));
+        if ($('odg').files.length) rows.push(row('ODG', $('odg').files[0].name, 'secondary'));
+        rows.push($('sdg').files.length ? row('SDG', $('sdg').files[0].name, 'warning text-dark')
+            : row('SDG', $('services').files.length >= 2 ? 'none — infer from names' : 'none — needs 2+ service Swaggers', 'light text-dark'));
+        const p = problems();
+        const plan = plannedTargets();
+        $('fileSummary').innerHTML = rows.join('')
+            + (plan.length ? `<div class="mt-2 small">Will generate: <b>${plan.join(', ')}</b>${$('services').files.length >= 2 || $('sdg').files.length ? ' + <b>cross-service</b>' : ''}</div>` : '')
+            + p.map(x => `<div class="text-danger small mt-1"><i class="fas fa-exclamation-circle"></i> ${x}</div>`).join('');
+        $('runBtn').disabled = p.length > 0;
+        setStep(p.length ? 1 : 2);
+    }
+
+    function row(label, name, color = 'primary') {
+        return `<div class="file-row"><span class="badge bg-${color}">${label}</span><span>${name}</span></div>`;
+    }
+
+    function setStep(active) {
+        document.querySelectorAll('#steps li').forEach(li => {
+            const s = Number(li.dataset.step);
+            li.classList.toggle('done', s < active);
+            li.classList.toggle('active', s === active);
+        });
+    }
+
+    $('microForm').addEventListener('submit', async e => {
+        e.preventDefault();
+        const form = new FormData();
+        if ($('gateway').files.length) form.append('gateway', $('gateway').files[0]);
+        for (const f of $('services').files) form.append('services', f);
+        if ($('odg').files.length) form.append('odg', $('odg').files[0]);
+        if ($('sdg').files.length) form.append('sdg', $('sdg').files[0]);
+        form.append('target', target);
+        $('runBtn').disabled = true;
+        $('progressCard').classList.remove('d-none');
+        $('log').textContent = '';
+        $('result').innerHTML = '';
+        $('targets').innerHTML = plannedTargets().map(t => `<span class="target-chip" data-chip="${t}"><i class="far fa-circle"></i>${t}</span>`).join('');
+        setStep(3);
+        const r = await fetch('/api/latga/micro/start', {method: 'POST', body: form});
+        const j = await r.json();
+        if (!r.ok) { fail(j.error || r.statusText); return; }
+        poll(j.jobId);
+    });
+
+    function poll(jobId) {
+        clearInterval(pollTimer);
+        pollTimer = setInterval(async () => {
+            const r = await fetch(`/api/latga/micro/status/${jobId}`);
+            const s = await r.json();
+            $('log').textContent = s.progress.join('\n');
+            $('log').scrollTop = $('log').scrollHeight;
+            $('elapsed').textContent = `${Math.floor(s.seconds / 60)} min ${s.seconds % 60} s`;
+            track(s.progress);
+            if (s.done) {
+                clearInterval(pollTimer);
+                if (s.error) fail(s.error); else finish(jobId);
+            }
+        }, 3000);
+    }
+
+    /** 從進度訊息看出現在在哪一步、哪個對象 */
+    function track(lines) {
+        let running = null;
+        const done = new Set();
+        let cross = false;
+        for (const l of lines) {
+            const m = l.match(/^\[\d+\/\d+] 產生 (\S+) 的測試/);
+            if (m) running = m[1];
+            const d = l.match(/^\s+(\S+) 完成：/);
+            if (d) { done.add(d[1]); running = null; }
+            if (l.includes('服務相依圖')) cross = true;
+        }
+        document.querySelectorAll('[data-chip]').forEach(c => {
+            const t = c.dataset.chip;
+            c.className = 'target-chip' + (done.has(t) ? ' done' : t === running ? ' running' : '');
+            c.querySelector('i').className = done.has(t) ? 'fas fa-check' : t === running ? 'fas fa-spinner fa-spin' : 'far fa-circle';
+        });
+        setStep(cross ? 4 : 3);
+    }
+
+    function finish(jobId) {
+        setStep(5);
+        $('result').innerHTML = `<a class="btn btn-success" href="/api/latga/micro/result/${jobId}"><i class="fas fa-download me-2"></i>Download tests (zip)</a>
+            <div class="help mt-2">One .feature per target (gateway, each service, cross-service) and summary.json. Run them with Karate.</div>`;
+        $('runBtn').disabled = false;
+        document.querySelectorAll('#steps li').forEach(li => li.classList.add('done'));
+    }
+
+    function fail(message) {
+        clearInterval(pollTimer);
+        $('result').innerHTML = `<div class="alert alert-danger mb-0"><i class="fas fa-times-circle me-2"></i>${message}</div>`;
+        $('runBtn').disabled = false;
+    }
+
+    refresh();
+</script>
+</body>
+</html>

@@ -140,6 +140,16 @@ public class WebController {
     }
 
     /**
+     * 微服務測試頁面：多份 Swagger、選擇從哪裡測、服務相依圖（SDG）
+     */
+    @GetMapping("/micro")
+    public String micro(Model model) {
+        model.addAttribute("title", "LATGA Microservice Testing");
+        model.addAttribute("version", "v6 - microservice");
+        return "MICRO";
+    }
+
+    /**
      * EditorGPT 專用頁面（可選）
      */
     @GetMapping("/editorgpt")

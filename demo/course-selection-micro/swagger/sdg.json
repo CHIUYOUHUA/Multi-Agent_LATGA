@@ -1,0 +1,17 @@
+{
+  "description": "選課系統微服務版的服務相依圖（SDG）：從程式裡服務之間的 HTTP 呼叫整理出來。有 param 和 resource 的是資料參照（產生跨服務測試），沒有的是單純的呼叫（只記錄）。",
+  "dependencies": [
+    {"from": "enrollments", "operation": "POST /api/courses/{courseId}/enrollments", "param": "studentId",
+     "to": "students", "resource": "/api/students/{studentId}"},
+    {"from": "enrollments", "operation": "POST /api/courses/{courseId}/enrollments", "param": "courseId",
+     "to": "courses", "resource": "/api/courses/{courseId}"},
+    {"from": "enrollments", "operation": "GET /api/courses/{courseId}/enrollments", "param": "courseId",
+     "to": "courses", "resource": "/api/courses/{courseId}"},
+    {"from": "enrollments", "operation": "POST /api/courses/{courseId}/enrollments", "to": "notifier"},
+    {"from": "students", "operation": "DELETE /api/students/{studentId}", "to": "enrollments"},
+    {"from": "courses", "operation": "GET /api/courses", "to": "enrollments"},
+    {"from": "courses", "operation": "GET /api/courses/{courseId}", "to": "enrollments"},
+    {"from": "courses", "operation": "PUT /api/courses/{courseId}", "to": "enrollments"},
+    {"from": "courses", "operation": "DELETE /api/courses/{courseId}", "to": "enrollments"}
+  ]
+}
