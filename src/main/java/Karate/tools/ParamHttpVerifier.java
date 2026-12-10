@@ -1264,6 +1264,9 @@ public final class ParamHttpVerifier {
             boolean needsInput = ep.params.stream().anyMatch(p -> p.required);
             if (!needsInput) send(ep, Map.of());
         }
+        // 微服務：參照的資料在別的服務（服務相依圖），取那邊現在真的存在的值；單一服務時沒有
+        for (Karate.micro.RelatedValues.Source s : Karate.micro.RelatedValues.current())
+            for (String v : s.values()) addHarvest(SkeletonMerger.fuzzy(s.param()), v);
     }
 
     private void collect(String body) {

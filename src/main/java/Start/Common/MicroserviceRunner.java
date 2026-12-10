@@ -79,6 +79,15 @@ public class MicroserviceRunner {
         ArrayNode runs = summary.putArray("targets");
         Map<String, Map<String, String>> bases = new LinkedHashMap<>();
         say(progress, "要產生 " + targets.size() + " 份測試：" + targets.stream().map(Target::name).toList());
+        // 單獨測一個服務時，它參照的資料在別的服務：依服務相依圖到那邊取真實的值
+        Map<String, Karate.tools.SwaggerSpec> specs = new LinkedHashMap<>();
+        Map<String, String> serviceUrls = new LinkedHashMap<>();
+        for (Map.Entry<String, String> s : services.entrySet()) {
+            Target st = MicroTargets.target(MicroTargets.serviceName(s.getKey()), s.getKey(), s.getValue(), null);
+            specs.put(st.name(), Karate.tools.SwaggerSpec.parse(st.swagger()));
+            serviceUrls.put(st.name(), st.serverUrl());
+        }
+        ServiceDependencyGraph graph = graph(sdg, specs);
 
         for (int i = 0; i < targets.size(); i++) {
             Target t = targets.get(i);
@@ -89,7 +98,18 @@ public class MicroserviceRunner {
             List<FileData> files = new ArrayList<>();
             files.add(new FileData(t.swaggerFileName(), t.swagger()));
             if (t.odg() != null) files.add(new FileData(t.name() + "-odg.json", t.odg()));
-            modeRunner.run("structural", files);
+            List<Karate.micro.RelatedValues.Source> related = MicroTargets.GATEWAY.equals(t.name()) ? List.of()
+                    : Karate.micro.RelatedValues.sources(graph, t.name(), serviceUrls, Karate.micro.RelatedValues::get);
+            if (!related.isEmpty())
+                say(progress, "  " + t.name() + " 參照別的服務的資料，取真實的值：" + related.stream()
+                        .map(x -> x.param() + "（" + x.service() + "，" + x.values().size() + " 個）").toList());
+            Karate.micro.RelatedValues.set(related);
+            try {
+                String prompt = Karate.micro.RelatedValues.prompt(related);
+                modeRunner.run("structural", files, prompt.isEmpty() ? null : prompt);
+            } finally {
+                Karate.micro.RelatedValues.clear();
+            }
 
             String feature = newest(KARATE_OUTPUT, ".feature", before)
                     .map(MicroserviceRunner::read)
@@ -101,6 +121,8 @@ public class MicroserviceRunner {
             r.put("operations", t.operations().size());
             r.put("seconds", (System.currentTimeMillis() - start) / 1000);
             r.put("scenarios", countRows(feature));
+            ArrayNode rel = r.putArray("relatedValues");
+            related.forEach(x -> rel.add(x.param() + " ← " + x.url() + "（" + x.values().size() + " 個）"));
             Optional<Path> metrics = newest(METRICS_OUTPUT, ".json", before);
             metrics.ifPresent(m -> r.put("metrics", m.getFileName().toString()));
             metrics.ifPresent(m -> collectBases(m, bases));
@@ -148,11 +170,7 @@ public class MicroserviceRunner {
         if (where != MicroTargets.Where.GATEWAY && !direct.isEmpty())
             variants.put(variants.isEmpty() ? "cross-service" : "cross-service-direct", direct);
 
-        ServiceDependencyGraph graph = sdg == null || sdg.isBlank() ? null : ServiceDependencyGraph.parse(sdg);
-        if (specs.size() >= 2) {
-            ServiceDependencyGraph inferred = ServiceDependencyGraph.infer(specs);
-            graph = graph == null ? inferred : graph.plus(inferred);
-        }
+        ServiceDependencyGraph graph = graph(sdg, specs);
         if (graph == null || graph.edges().isEmpty() || variants.isEmpty()) {
             r.put("skipped", "沒有 SDG 檔，服務的 Swagger 也少於兩份，無法知道服務之間的相依");
             say(progress, "沒有服務相依圖，不產生跨服務的測試");
@@ -178,6 +196,16 @@ public class MicroserviceRunner {
         skipped.forEach(notes::add);
         if (!skipped.isEmpty()) say(progress, "  跳過 " + skipped.size() + " 項（見 summary.json）");
         return out;
+    }
+
+    /** 服務相依圖：SDG 檔加上名稱推測（SDG 檔優先）；都沒有時是 null。 */
+    static ServiceDependencyGraph graph(String sdg, Map<String, Karate.tools.SwaggerSpec> specs) {
+        ServiceDependencyGraph graph = sdg == null || sdg.isBlank() ? null : ServiceDependencyGraph.parse(sdg);
+        if (specs.size() >= 2) {
+            ServiceDependencyGraph inferred = ServiceDependencyGraph.infer(specs);
+            graph = graph == null ? inferred : graph.plus(inferred);
+        }
+        return graph;
     }
 
     /** 指標檔裡 B 線的基準列（真的被 API 接受過的參數）。 */

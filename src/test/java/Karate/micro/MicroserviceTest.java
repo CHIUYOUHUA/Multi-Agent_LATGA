@@ -190,6 +190,34 @@ class MicroserviceTest {
     }
 
     @Test
+    void referencedValuesComeFromTheOwningService() {
+        ServiceDependencyGraph g = ServiceDependencyGraph.parse("""
+                {"dependencies": [
+                  {"from": "enrollments", "operation": "POST /api/courses/{courseId}/enrollments", "param": "studentId", "to": "students", "resource": "/api/students/{studentId}"},
+                  {"from": "enrollments", "operation": "GET /api/courses/{courseId}/enrollments", "param": "courseId", "to": "courses", "resource": "/api/courses/{courseId}"},
+                  {"from": "enrollments", "operation": "POST /api/courses/{courseId}/enrollments", "to": "notifier"},
+                  {"from": "students", "operation": "DELETE /api/students/{studentId}", "to": "enrollments"}
+                ]}""");
+        Map<String, String> urls = Map.of("students", "http://s:1/", "courses", "http://c:2", "enrollments", "http://e:3");
+        List<String> asked = new java.util.ArrayList<>();
+        List<RelatedValues.Source> s = RelatedValues.sources(g, "enrollments", urls, url -> {
+            asked.add(url);
+            return url.endsWith("/api/students")
+                    ? "[{\"studentId\":\"B11000001\",\"name\":\"a\"},{\"studentId\":\"B11000002\"}]"
+                    : "{\"items\":[{\"id\":7,\"title\":\"x\"}],\"total\":1}";
+        });
+        assertEquals(List.of("http://s:1/api/students", "http://c:2/api/courses"), asked);
+        assertEquals(List.of("B11000001", "B11000002"), s.get(0).values());
+        assertEquals(List.of("7"), s.get(1).values());   // 沒有同名欄位時用 id
+        String prompt = RelatedValues.prompt(s);
+        assertTrue(prompt.contains("studentId (owned by students, GET http://s:1/api/students): B11000001, B11000002"), prompt);
+        // 沒有參照別的服務、或沒有服務相依圖時不取
+        assertTrue(RelatedValues.sources(g, "courses", urls, u -> "[]").isEmpty());
+        assertTrue(RelatedValues.sources(null, "enrollments", urls, u -> "[]").isEmpty());
+        assertEquals("", RelatedValues.prompt(List.of()));
+    }
+
+    @Test
     void rowsThatAlreadyFailedAreNotCounted() {
         Localization.Row bad = new Localization.Row("gateway", "1", "GET /a", true);
         assertTrue(Localization.analyze(Map.of("gateway", List.of(bad)), Map.of("gateway", List.of(bad)), Map.of()).isEmpty());
