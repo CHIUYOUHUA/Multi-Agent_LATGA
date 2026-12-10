@@ -113,48 +113,71 @@ public class MicroserviceRunner {
 
     /**
      * 跨服務的測試：服務相依圖由 SDG 檔和名稱推測合起來（SDG 檔優先）。
-     * 從 gateway 測（或兩邊都測）時送到 gateway；只測服務時直接送到每個服務。
+     * 從 gateway 測時送到 gateway；只測服務時直接送到每個服務；
+     * 兩種都測時兩份都產生（cross-service 送 gateway、cross-service-direct 直接送服務），
+     * 錯誤定位才分得出「跨服務的測試失敗」是 gateway 還是服務的錯。
      */
     private void crossService(Map.Entry<String, String> gateway, Map<String, String> services, String sdg,
                               MicroTargets.Where where, Map<String, String> features, ObjectNode summary,
                               Map<String, Map<String, String>> bases, java.util.function.Consumer<String> progress) {
+        features.putAll(crossFeatures(gateway, services, sdg, where, bases, summary.putObject("crossService"), progress, MicroserviceRunner::getStatus));
+    }
+
+    /** 產生跨服務的測試（名稱 → .feature），說明寫進 r。 */
+    public static Map<String, String> crossFeatures(Map.Entry<String, String> gateway, Map<String, String> services, String sdg,
+                                                    MicroTargets.Where where, Map<String, Map<String, String>> bases, ObjectNode r,
+                                                    java.util.function.Consumer<String> progress,
+                                                    java.util.function.Function<String, Integer> getStatus) {
+        Map<String, String> out = new LinkedHashMap<>();
         Map<String, Karate.tools.SwaggerSpec> specs = new LinkedHashMap<>();
-        Map<String, String> urls = new LinkedHashMap<>();
+        Map<String, String> direct = new LinkedHashMap<>();
         for (Map.Entry<String, String> s : services.entrySet()) {
             Target t = MicroTargets.target(MicroTargets.serviceName(s.getKey()), s.getKey(), s.getValue(), null);
             specs.put(t.name(), Karate.tools.SwaggerSpec.parse(t.swagger()));
-            urls.put(t.name(), t.serverUrl());
+            direct.put(t.name(), t.serverUrl());
         }
         Karate.tools.SwaggerSpec gatewaySpec = gateway == null ? null : Karate.tools.SwaggerSpec.parse(gateway.getValue());
+        Map<String, Map<String, String>> variants = new LinkedHashMap<>();
         if (gateway != null && where != MicroTargets.Where.SERVICES) {
             String g = MicroTargets.serverUrl(gateway.getValue());
-            urls.replaceAll((k, v) -> g);
-            urls.put(MicroTargets.GATEWAY, g);
+            Map<String, String> viaGateway = new LinkedHashMap<>(direct);
+            viaGateway.replaceAll((k, v) -> g);
+            viaGateway.put(MicroTargets.GATEWAY, g);
+            variants.put("cross-service", viaGateway);
         }
+        if (where != MicroTargets.Where.GATEWAY && !direct.isEmpty())
+            variants.put(variants.isEmpty() ? "cross-service" : "cross-service-direct", direct);
+
         ServiceDependencyGraph graph = sdg == null || sdg.isBlank() ? null : ServiceDependencyGraph.parse(sdg);
         if (specs.size() >= 2) {
             ServiceDependencyGraph inferred = ServiceDependencyGraph.infer(specs);
             graph = graph == null ? inferred : graph.plus(inferred);
         }
-        ObjectNode r = summary.putObject("crossService");
-        if (graph == null || graph.edges().isEmpty()) {
+        if (graph == null || graph.edges().isEmpty() || variants.isEmpty()) {
             r.put("skipped", "沒有 SDG 檔，服務的 Swagger 也少於兩份，無法知道服務之間的相依");
             say(progress, "沒有服務相依圖，不產生跨服務的測試");
-            return;
+            return out;
         }
         say(progress, "依服務相依圖（SDG）產生跨服務的測試：" + graph.edges().size() + " 條相依");
         java.util.function.Function<String, Karate.tools.SwaggerSpec> specOf = op -> {
             for (Karate.tools.SwaggerSpec s : specs.values()) if (s.endpoint(op) != null) return s;
             return gatewaySpec != null && gatewaySpec.endpoint(op) != null ? gatewaySpec : null;
         };
-        String cross = graph.feature(specOf, urls, bases, MicroserviceRunner::getStatus);
-        features.put("cross-service", cross);
+        ObjectNode rows = r.putObject("scenarios");
+        for (Map.Entry<String, Map<String, String>> v : variants.entrySet()) {
+            String cross = graph.feature(specOf, v.getValue(), bases, getStatus);
+            if (!"cross-service".equals(v.getKey())) cross = cross.replace("@target-cross-service", "@target-" + v.getKey());
+            out.put(v.getKey(), cross);
+            rows.put(v.getKey(), countRows(cross));
+            say(progress, "  " + v.getKey() + " 完成：" + countRows(cross) + " 列");
+        }
         ArrayNode edges = r.putArray("edges");
         graph.edges().forEach(e -> edges.add(e.describe() + "（" + ("sdg".equals(e.source()) ? "SDG 檔" : "名稱推測") + "）"));
         ArrayNode notes = r.putArray("notes");
-        graph.notes().forEach(notes::add);
-        r.put("scenarios", countRows(cross));
-        say(progress, "  跨服務測試完成：" + r.get("scenarios").asInt() + " 列" + (graph.notes().isEmpty() ? "" : "，跳過 " + graph.notes().size() + " 項（見 summary.json）"));
+        java.util.Set<String> skipped = new java.util.LinkedHashSet<>(graph.notes()); // 每產生一份就記一次，去掉重複
+        skipped.forEach(notes::add);
+        if (!skipped.isEmpty()) say(progress, "  跳過 " + skipped.size() + " 項（見 summary.json）");
+        return out;
     }
 
     /** 指標檔裡 B 線的基準列（真的被 API 接受過的參數）。 */
@@ -171,7 +194,7 @@ public class MicroserviceRunner {
         }
     }
 
-    private static Integer getStatus(String url) {
+    public static Integer getStatus(String url) {
         try {
             java.net.http.HttpResponse<Void> r = java.net.http.HttpClient.newHttpClient().send(
                     java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).timeout(java.time.Duration.ofSeconds(5)).GET().build(),

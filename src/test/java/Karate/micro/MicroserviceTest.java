@@ -165,6 +165,31 @@ class MicroserviceTest {
     }
 
     @Test
+    void crossServiceFailuresAreSplitByTheDirectCopy() {
+        String op = "POST /api/courses/{courseId}/enrollments";
+        Localization.Row ok = new Localization.Row("x", "1", op, false), bad = new Localization.Row("x", "1", op, true);
+        Map<String, List<Localization.Row>> base = Map.of("cross-service", List.of(ok), "cross-service-direct", List.of(ok));
+        Map<String, Set<String>> owners = Map.of("enrollments", Set.of(op));
+        // 只有經過 gateway 的那份失敗 → gateway
+        assertEquals("gateway", Localization.overall(Localization.analyze(base,
+                Map.of("cross-service", List.of(bad), "cross-service-direct", List.of(ok)), owners)));
+        // 直接送服務也失敗 → 這個操作所屬的服務
+        List<Localization.Finding> f = Localization.analyze(base,
+                Map.of("cross-service", List.of(bad), "cross-service-direct", List.of(bad)), owners);
+        assertEquals("cross-service:enrollments", f.get(0).verdict());
+        assertEquals("service:enrollments", Localization.overall(f));
+    }
+
+    @Test
+    void directFailuresRuleOutTheGateway() {
+        List<Localization.Finding> f = List.of(
+                new Localization.Finding("POST /a", "gateway", List.of("gateway")),
+                new Localization.Finding("PUT /a", "gateway", List.of("gateway")),
+                new Localization.Finding("POST /b", "cross-service:enrollments", List.of("cross-service-direct")));
+        assertEquals("service:enrollments", Localization.overall(f));
+    }
+
+    @Test
     void rowsThatAlreadyFailedAreNotCounted() {
         Localization.Row bad = new Localization.Row("gateway", "1", "GET /a", true);
         assertTrue(Localization.analyze(Map.of("gateway", List.of(bad)), Map.of("gateway", List.of(bad)), Map.of()).isEmpty());

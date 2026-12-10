@@ -166,7 +166,7 @@
         const p = problems();
         const plan = plannedTargets();
         $('fileSummary').innerHTML = rows.join('')
-            + (plan.length ? `<div class="mt-2 small">Will generate: <b>${plan.join(', ')}</b>${$('services').files.length >= 2 || $('sdg').files.length ? ' + <b>cross-service</b>' : ''}</div>` : '')
+            + (plan.length ? `<div class="mt-2 small">Will generate: <b>${plan.join(', ')}</b>${$('services').files.length >= 2 || $('sdg').files.length ? ' + <b>' + (target === 'both' ? 'cross-service (via gateway) + cross-service-direct' : 'cross-service') + '</b>' : ''}</div>` : '')
             + p.map(x => `<div class="text-danger small mt-1"><i class="fas fa-exclamation-circle"></i> ${x}</div>`).join('');
         $('runBtn').disabled = p.length > 0;
         setStep(p.length ? 1 : 2);
@@ -243,7 +243,7 @@
     function finish(jobId) {
         setStep(5);
         $('result').innerHTML = `<a class="btn btn-success" href="/api/latga/micro/result/${jobId}"><i class="fas fa-download me-2"></i>Download tests (zip)</a>
-            <div class="help mt-2">One .feature per target (gateway, each service, cross-service) and summary.json. Run them with Karate.</div>`;
+            <div class="help mt-2">One .feature per target (gateway, each service, cross-service, and cross-service-direct when testing both) and summary.json. Run them with Karate. Run the same tests on a correct and a faulty build, then <code>Karate.micro.Localization</code> tells gateway faults from service faults.</div>`;
         $('runBtn').disabled = false;
         document.querySelectorAll('#steps li').forEach(li => li.classList.add('done'));
     }
