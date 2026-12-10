@@ -92,9 +92,17 @@ public class KarateGeneratorGPT {
     @org.springframework.beans.factory.annotation.Value("${latga.quickcheck.enabled:false}")
     boolean quickcheckEnabled = false;
 
-    /** 正向列的組合方式：bcc（預設，一次只換一個值）；pairwise、all 是對照組（all 超過 50 組的端點用 bcc）。 */
-    @org.springframework.beans.factory.annotation.Value("${latga.combination:bcc}")
-    String combination = "bcc";
+    /**
+     * 正向列的組合方式：mbcc（預設，多個基準列，各自一次換一個值）；bcc（一個基準列）；
+     * pairwise、all 是對照組（all 超過 50 組的端點用 bcc）。
+     * 選課系統 17 個埋入錯誤：MBCC 抓到 13 個、BCC 12 個（多了兩個參數都不是基準值才出現的 F17）。
+     */
+    @org.springframework.beans.factory.annotation.Value("${latga.combination:mbcc}")
+    String combination = "mbcc";
+
+    /** MBCC 的基準列數（含第一個） */
+    @org.springframework.beans.factory.annotation.Value("${latga.mbcc.bases:2}")
+    int mbccBases = 2;
 
     /** 參數間的依賴（A=B、A 比 B 大一格）；false = 實驗的「只有 BCC」組。 */
     @org.springframework.beans.factory.annotation.Value("${latga.dependencies.enabled:true}")
@@ -637,15 +645,17 @@ public class KarateGeneratorGPT {
         ParamHttpVerifier verifier = new ParamHttpVerifier(spec, spec.serverUrl());
         Karate.agent.ParamRepairStage stage = agentBOn() ? new Karate.agent.ParamRepairStage(spec, verifier, agentChatModel) : null;
         if (stage != null) verifier.setBaseRepair(stage::repairBase);
-        Combinations.Mode mode = Combinations.Mode.BCC;
+        Combinations.Mode mode = Combinations.Mode.MBCC;
         try {
             mode = Combinations.Mode.valueOf(combination.trim().toUpperCase());
         } catch (IllegalArgumentException e) {
-            System.out.println("  [B] latga.combination=" + combination + " 不認得，用 bcc");
+            System.out.println("  [B] latga.combination=" + combination + " 不認得，用 mbcc");
         }
         verifier.setCombination(mode);
+        verifier.setMbccBases(mbccBases);
         verifier.setDependenciesEnabled(dependenciesEnabled);
         ctx.metrics.put("config", "combination", mode.name());
+        if (mode == Combinations.Mode.MBCC) ctx.metrics.put("config", "mbccBases", mbccBases);
         ctx.metrics.put("config", "dependencies", dependenciesEnabled);
         // 參數依賴的第 ③ 種線索：Agent 提出、程式檢查（①說明文字、②命名規則在驗證器裡由程式找）
         if (agentBOn() && dependenciesEnabled) {
@@ -714,6 +724,12 @@ public class KarateGeneratorGPT {
         ctx.metrics.put("bLine", "rowsNotFound", report.reclassified);
         ctx.metrics.put("bLine", "rowsUnverified", report.unverified);
         ctx.metrics.put("bLine", "duplicateRowsRemoved", report.duplicateRows);
+        if (!report.mbccBases.isEmpty()) {
+            System.out.printf("  [B] MBCC 另外的基準列 %d 個%n", report.mbccBases.size());
+            report.mbccBases.forEach(b -> System.out.println("    - " + b));
+            ctx.metrics.put("bLine", "mbccBases", report.mbccBases);
+            ctx.metrics.put("bLine", "mbccRows", report.table.rows().stream().filter(r -> ParamHttpVerifier.MBCC.equals(r.source())).count());
+        }
         ctx.metrics.put("bLine", "finalRows", report.table.size());
         ctx.metrics.put("bLine", "apiSuspects", report.apiSuspects);
         ctx.metrics.put("bLine", "apiBugs", report.apiBugs);

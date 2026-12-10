@@ -10,7 +10,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 正向列的組合方式（預設是 BCC，一次只換一個值，不在這裡產生；這兩種是對照組）：
+ * 正向列的組合方式（BCC 一次只換一個值、MBCC 多個基準列各自一次換一個值，都不在這裡產生，由 ParamHttpVerifier 處理；
+ * 下面兩種是對照組）：
  *   PAIRWISE：任兩個參數的合法值組合都至少出現一次（IPOG 式的貪婪演算法，Lei et al. 2007）
  *   ALL：全部組合；超過 {@link #MAX_ALL} 組的端點不適用，回到 BCC
  * 只組合合法值（等價類別和邊界值），負向列和 BCC 一樣一列一個錯誤。路徑參數用基準列的真實值。
@@ -19,7 +20,7 @@ public final class Combinations {
 
     private Combinations() {}
 
-    public enum Mode { BCC, PAIRWISE, ALL }
+    public enum Mode { BCC, MBCC, PAIRWISE, ALL }
 
     /** 全部組合的上限：超過就是組合爆炸，這個端點用 BCC */
     public static final int MAX_ALL = 50;
@@ -30,7 +31,7 @@ public final class Combinations {
      * @return 正向列（不含基準列本身）；null 表示這個端點不適用（全部組合超過上限），呼叫端用 BCC
      */
     public static List<Map<String, String>> positive(SwaggerSpec.Endpoint ep, Map<String, String> base, Mode mode) {
-        if (mode == Mode.BCC || base == null) return null;
+        if (mode == Mode.BCC || mode == Mode.MBCC || base == null) return null;
         List<Factor> factors = factors(ep, base);
         List<String[]> tests = mode == Mode.ALL ? all(factors) : pairwise(factors);
         if (tests == null) return null;

@@ -63,6 +63,8 @@ public final class ParamHttpVerifier {
         /** 合法的值回 Swagger 有宣告的 409：和目前的資料狀態衝突，不是 API 的錯 */
         public final List<String> dataState = new ArrayList<>();
         public final List<String> unresolved = new ArrayList<>();
+        /** MBCC 第 2 個以後的基準列：「端點 值」 */
+        public final List<String> mbccBases = new ArrayList<>();
         /** 符合 Swagger 卻被拒絕的列，交給 Agent 2 判斷原因 */
         public final List<Rejected> rejected = new ArrayList<>();
         /** Agent 和程式提出的列換成基準值之後變成一樣的 */
@@ -147,6 +149,13 @@ public final class ParamHttpVerifier {
 
     public void setCombination(Combinations.Mode mode) {
         this.combination = mode == null ? Combinations.Mode.BCC : mode;
+    }
+
+    /** MBCC 的基準列數（含第一個）；BCC 是 1 */
+    private int mbccBases = 2;
+
+    public void setMbccBases(int n) {
+        this.mbccBases = Math.max(1, n);
     }
 
     /** false：不找參數依賴（實驗的「只有 BCC」組），沒有依賴列，也不調整違反依賴的列 */
@@ -464,7 +473,7 @@ public final class ParamHttpVerifier {
             for (TestRow r : positive)
                 if (!r.values().equals(base) && !covered(ep, r.values(), base)) verifyPositive(ep, r, base, done);
         } else {
-            if (combination != Combinations.Mode.BCC && base != null)
+            if (combination != Combinations.Mode.BCC && combination != Combinations.Mode.MBCC && base != null)
                 report.unresolved.add(ep.key + "：全部組合超過 " + Combinations.MAX_ALL + " 組，這個端點用 BCC");
             for (TestRow r : positive) {
                 if (base == null) {
@@ -487,6 +496,86 @@ public final class ParamHttpVerifier {
 
         // 5. 參數之間的依賴：A=B、A 比 B 大一格
         verifyDependencies(ep, base);
+
+        // 6. MBCC：其他基準列也各自一次換一個值，正向列和負向列都套（Ammann & Offutt 1994）
+        if (combination == Combinations.Mode.MBCC && base != null) moreBases(ep, base, positive, negative, done, confirmedNeg);
+    }
+
+    /**
+     * MBCC 的第 2 個以後的基準列：每個參數換成還沒當過基準值的另一個合法值，送真實請求確認會成功；
+     * 全部一起換被拒絕，就一個一個換，被拒絕的參數維持第一個基準列的值。
+     * 再把參數表的每一列改成以這個基準列為底（只保留那一列和第一個基準列不同的值）重新驗證。
+     */
+    private void moreBases(SwaggerSpec.Endpoint ep, Map<String, String> first, List<TestRow> positive, List<TestRow> negative,
+                           Set<Map<String, String>> done, Set<String> confirmedNeg) {
+        List<Map<String, String>> bases = new ArrayList<>(List.of(first));
+        while (bases.size() < mbccBases && !outOfTime()) {
+            Map<String, String> other = otherBase(ep, bases);
+            if (other == null) {
+                report.unresolved.add(ep.key + "：找不到第 " + (bases.size() + 1) + " 個會成功的基準列，MBCC 只用 " + bases.size() + " 個");
+                return;
+            }
+            bases.add(other);
+            report.mbccBases.add(ep.key + " " + other);
+            if (!hasRow(ep.key, TestRow.POSITIVE, other)) {
+                report.table.add(new TestRow(ep.key, TestRow.POSITIVE, other, "", MBCC, false));
+                report.confirmed++;
+            }
+            for (TestRow r : positive) {
+                if (outOfTime()) return;
+                Map<String, String> v = new LinkedHashMap<>(other);
+                r.values().forEach((k, val) -> { if (!val.equals(first.get(k))) v.put(k, val); });
+                Map<String, String> adjusted = relations(ep, v, null);
+                if (adjusted.equals(other) || ParamDependencies.violated(ep, dependencies, adjusted) != null
+                        || hasRow(ep.key, TestRow.POSITIVE, adjusted)) continue;
+                verifyPositive(ep, new TestRow(ep.key, TestRow.POSITIVE, adjusted, "", MBCC, false), other, done);
+            }
+            for (TestRow r : negative) {
+                if (outOfTime()) return;
+                String focus = violatedParam(ep, r);
+                if (focus == null) continue;   // 整段 body 這類沒有單一參數的列，第一個基準列測過就夠了
+                Map<String, String> v = new LinkedHashMap<>(other);
+                v.put(focus, r.values().get(focus));
+                if (hasRow(ep.key, TestRow.NEG_4XX, relations(ep, v, focus))) continue;
+                verifyNegative(ep, new TestRow(ep.key, TestRow.NEG_4XX, r.values(), r.violated(), MBCC, false), other, confirmedNeg);
+            }
+        }
+    }
+
+    /** MBCC 產生的列的來源 */
+    public static final String MBCC = "mbcc";
+
+    /** @return 和現有基準列都不同、而且真實 API 接受的基準列；找不到是 null */
+    private Map<String, String> otherBase(SwaggerSpec.Endpoint ep, List<Map<String, String>> bases) {
+        Map<String, String> first = bases.get(0);
+        Map<String, String> alternatives = new LinkedHashMap<>();
+        for (ParamConstraint p : ParamRowValidator.rowParams(ep)) {
+            if (!first.containsKey(p.name)) continue;   // 第一個基準列沒帶的選填參數，維持不帶
+            Set<String> used = new HashSet<>();
+            for (Map<String, String> b : bases) if (b.get(p.name) != null) used.add(b.get(p.name));
+            List<String> values = new ArrayList<>();
+            if ("path".equals(p.in) || ParamCandidateFinder.isId(p)) values.addAll(namedValues(p));   // 真實存在的值優先
+            for (ParamCandidateFinder.Candidate c : ParamCandidateFinder.forClass(p, TestRow.POSITIVE)) values.add(c.value());
+            for (String v : values)
+                if (!SpecialValues.isToken(v) && !used.contains(v) && p.validate(v) == null) { alternatives.put(p.name, v); break; }
+        }
+        if (alternatives.isEmpty()) return null;
+
+        Map<String, String> all = new LinkedHashMap<>(first);
+        all.putAll(alternatives);
+        all = relations(ep, all, null);
+        if (ParamDependencies.violated(ep, dependencies, all) == null && !bases.contains(all) && send(ep, all).ok()) return all;
+
+        Map<String, String> current = new LinkedHashMap<>(first);
+        for (Map.Entry<String, String> e : alternatives.entrySet()) {
+            if (outOfTime()) break;
+            Map<String, String> candidate = new LinkedHashMap<>(current);
+            candidate.put(e.getKey(), e.getValue());
+            candidate = relations(ep, candidate, e.getKey());
+            if (ParamDependencies.violated(ep, dependencies, candidate) != null) continue;
+            if (send(ep, candidate).ok()) current = new LinkedHashMap<>(candidate);
+        }
+        return bases.contains(current) ? null : current;
     }
 
     /** 這一列和基準列不同的每個值，組合階段都真的測到了（{@link #comboTested}） */
@@ -969,10 +1058,14 @@ public final class ParamHttpVerifier {
         return (resp.status == 400 || resp.status == 422) && !namedValues(p).contains(value);
     }
 
-    /** 預期接受卻被拒絕：預期不變。路徑參數和 id 例外：Swagger 無法寫出哪些值存在，這是資料狀態，不是 API 的錯。 */
+    /**
+     * 預期接受卻被拒絕：預期不變。路徑參數和 id 例外：Swagger 無法寫出哪些值存在，這是資料狀態，不是 API 的錯。
+     * 但 Swagger 的 enum 已經明寫這個值合法，被拒絕就是 API 和 Swagger 不一致，不能改成「資源不存在」藏起來。
+     */
     private void keepPositive(SwaggerSpec.Endpoint ep, Map<String, String> values, String param, String source, Resp resp) {
         ParamConstraint p = ep.param(param);
-        if (p != null && ("path".equals(p.in) || ParamCandidateFinder.isId(p)) && meansNotFound(p, values.get(p.name), resp)) {
+        if (p != null && ("path".equals(p.in) || ParamCandidateFinder.isId(p)) && !p.enumValues.contains(values.get(p.name))
+                && meansNotFound(p, values.get(p.name), resp)) {
             // 正常值只是佔位：真實的值由 addRealNormals 換上，不是要測的不存在資源
             if (values.get(p.name) != null && values.get(p.name).equals(ParamCandidateFinder.typical(p))) return;
             if (!hasRow(ep.key, TestRow.NEG_4XX, values)) {

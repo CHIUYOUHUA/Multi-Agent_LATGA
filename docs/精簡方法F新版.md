@@ -23,7 +23,7 @@
    - 這一版只處理大小關係（Relational）。欄位說明提到另一個欄位的 enum 值時（例如「status 是 completed 時才能填」），
      記成 Requires 候選，寫進指標檔的 `bLine.dependencyCandidates`，不產生測試列。
    - 找到的依賴、來源和驗證結果寫在腳本 `Feature:` 下面的註解（`# 參數依賴：`）和指標檔的 `bLine.dependencies`。
-3. **產生正向列**（`ParamHttpVerifier`，預設 BCC＋依賴；`latga.combination=pairwise` 是對照組）：
+3. **產生正向列**（`ParamHttpVerifier`，預設 MBCC＋依賴；`latga.combination=bcc` 只用一個基準列，`pairwise` 是對照組）：
    - 基準列：每個參數都用正常值。有依賴時，大的一邊設成「小的一邊加一格」。
    - Pairwise：任兩個參數的合法值組合都至少出現一次（`Combinations`）。違反依賴就調整另一個欄位（`ParamDependencies.adjust`），
      還是不能成立就把那兩個欄位換回基準值。參數表裡組合沒涵蓋的正向列（Agent 想的值、路徑參數）照 BCC 補送，每個值至少測一次。
@@ -290,7 +290,7 @@
 
 | 開關 | 預設 | 用途 |
 |---|---|---|
-| `latga.combination` | `bcc` | 一次只換一個值；`pairwise`：全部欄位兩兩組合（IPOG 式貪婪演算法，Lei et al. 2007，對照組）；`all`：全部組合，超過 50 組的端點改用 BCC |
+| `latga.combination` | `mbcc` | 多個基準列（`latga.mbcc.bases`，預設 2），各自一次換一個值，正向列和負向列都套（Ammann & Offutt 1994）；`bcc`：一個基準列，一次只換一個值；`pairwise`：全部欄位兩兩組合（IPOG 式貪婪演算法，Lei et al. 2007，對照組）；`all`：全部組合，超過 50 組的端點改用 BCC |
 | `latga.dependencies.enabled` | `true` | `false`：不找參數依賴，就是「只有 BCC」組 |
 | `latga.levels.enabled` | `true` | `false`：不分級，給 APFD 實驗的「原本順序」 |
 | `latga.quickcheck.enabled` | `false` | 另外輸出 `_quick.feature` |

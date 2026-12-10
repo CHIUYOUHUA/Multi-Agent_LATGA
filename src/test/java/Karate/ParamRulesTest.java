@@ -207,7 +207,27 @@ class ParamRulesTest {
     @Test
     void enumListsItsClasses() {
         ParamConstraint p = new ParamConstraint("kind", "query", false, "string", List.of("a", "b", "c"), null, null, null, null, null);
-        exactly(p, "a", "b", "c", "notInEnumValue", "A");
+        exactly(p, "a", "b", "c", "notInEnumValue", "A", "1");
+    }
+
+    /** 不在 enum 的值要有格式不同的代表：真實 API 對「字母代碼」和「數字代碼」的反應可能不一樣。 */
+    @Test
+    void enumOfCodesAlsoTriesOtherCharacters() {
+        ParamConstraint p = new ParamConstraint("countryCode", "path", true, "string", List.of("US", "DE", "JP"), null, null, null, null, null);
+        Map<String, Kind> c = kinds(p);
+        expect(c, Kind.INVALID, "notInEnumValue", "us", "12");
+        ParamConstraint digits = new ParamConstraint("code", "query", false, "string", List.of("100", "200"), null, null, null, null, null);
+        expect(kinds(digits), Kind.INVALID, "abc");
+    }
+
+    /** 數字的 enum：範圍內但不在 enum、低於下邊界、超過上邊界，各一個。 */
+    @Test
+    void numericEnumKeepsItsBoundaries() {
+        ParamConstraint p = new ParamConstraint("offset", "query", false, "integer", List.of("-12", "0", "12"), -12.0, 12.0, null, null, null);
+        exactly(p, "-12", "0", "12", "notInEnumValue", "-11", "-13", "13");
+        // 沒寫範圍：用 enum 的最小、最大值
+        ParamConstraint noRange = new ParamConstraint("days", "query", false, "integer", List.of("0", "1", "2"), null, null, null, null, null);
+        expect(kinds(noRange), Kind.INVALID, "-1", "3");
     }
 
     @Test

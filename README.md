@@ -12,12 +12,12 @@ Behavioral Blackbox : 進一步透過 LLM 模擬前端互動流程，生成 Gher
 
 每個版本有一個 Git 標籤，可以用 `git checkout <標籤>` 切換：
 
-| 標籤 | 版本 | 說明 |
+| 標籤 | 名稱 | 說明 |
 |---|---|---|
-| `v1-handover` | 學長交接的版本 | 原版：LLM 產生 Karate 腳本，用 Maven 另外執行 Karate 驗證 |
-| `v2-early` | 初階版本 | 加上程式修復與語法偵錯、LLM 修復、HTTP 探測、Swagger 完整度檢查與互動修復、等價劃分策略；修改 prompt 和前端 |
-| `v3-cmc` | CMC 論文的版本 | 單一流程：LLM 產生腳本、LLM 修復、自寫的 HTTP 探測 |
-| `v4-current` | 現在的版本 | A 線（LLM 腳本骨架）與 B 線（參數表）並行；B 線用 BCC＋參數依賴產生參數並送真實請求驗證；Karate 引擎執行與修復；案例分級（`@important`、`@medium`、`@minor`）。說明在 `docs/` |
+| `v1-handover` | LLM 管線生成（原：學長原版） | 原版：LLM 產生 Karate 腳本，用 Maven 另外執行 Karate 驗證 |
+| `v2-early` | 執行回饋修復（原：初階版本） | 加上程式修復與語法偵錯、LLM 修復、HTTP 探測、Swagger 完整度檢查與互動修復、等價劃分策略；修改 prompt 和前端 |
+| `v3-cmc` | 精簡修復（原：CMC 論文的版本） | 單一流程：LLM 產生腳本、LLM 修復、自寫的 HTTP 探測 |
+| `v4-current` | 雙線組合覆蓋（原：現在的版本） | A 線（LLM 腳本骨架）與 B 線（參數表）並行；B 線用 MBCC＋參數依賴產生參數（`latga.combination=bcc` 可切回 BCC）並送真實請求驗證；Karate 引擎執行與修復；案例分級（`@important`、`@medium`、`@minor`）。說明在 `docs/` |
 
 # 環境需求
 

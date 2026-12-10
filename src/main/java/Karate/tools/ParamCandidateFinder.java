@@ -72,6 +72,8 @@ public final class ParamCandidateFinder {
             String first = p.enumValues.get(0);
             String flipped = first.equals(first.toUpperCase()) ? first.toLowerCase() : first.toUpperCase();
             add(out, p, flipped, Kind.INVALID, "enum 大小寫不符");
+            if ("integer".equals(p.type) || "number".equals(p.type)) addEnumRange(out, p);
+            else add(out, p, otherCharacters(first), Kind.INVALID, "不在 enum 內（長度相同、字元種類不同）");
         } else if ("integer".equals(p.type) || "number".equals(p.type)) {
             addNumeric(out, p);
         } else if ("boolean".equals(p.type)) {
@@ -116,6 +118,37 @@ public final class ParamCandidateFinder {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < ENUMERATION_VALID_TARGET; i++) out.add(values.get(i * (n - 1) / (ENUMERATION_VALID_TARGET - 1)));
         return out;
+    }
+
+    /**
+     * 數字的 enum 除了不是數字的值，還有兩個等價類別：範圍內但不在 enum 裡的數字，和範圍外的數字（邊界外一步）。
+     * 範圍用 minimum／maximum，沒寫就用 enum 的最小、最大值。
+     */
+    private static void addEnumRange(Map<String, Candidate> out, ParamConstraint p) {
+        boolean isInt = "integer".equals(p.type);
+        double step = isInt ? 1 : 0.01;
+        List<Double> nums = new ArrayList<>();
+        for (String v : p.enumValues) {
+            try { nums.add(Double.parseDouble(v)); } catch (NumberFormatException ignored) { return; }
+        }
+        double enumMin = nums.stream().min(Double::compare).orElseThrow(), enumMax = nums.stream().max(Double::compare).orElseThrow();
+        double lo = p.minimum != null ? p.minimum : enumMin, hi = p.maximum != null ? p.maximum : enumMax;
+        for (double v : new double[]{enumMin + step, enumMin - step, enumMax - step, enumMax + step}) {
+            if (v < lo || v > hi || nums.contains(v)) continue;
+            add(out, p, num(v, isInt), Kind.INVALID, "不在 enum 內（範圍內）");
+            break;
+        }
+        add(out, p, num(p.minimum != null && p.exclusiveMinimum ? lo : lo - step, isInt), Kind.INVALID, "BVA 低於下邊界");
+        add(out, p, num(p.maximum != null && p.exclusiveMaximum ? hi : hi + step, isInt), Kind.INVALID, "BVA 超過上邊界");
+    }
+
+    /** 和 enum 值長度相同、字元種類不同：有字母就換成數字，全是數字就換成字母。 */
+    private static String otherCharacters(String sample) {
+        if (sample.isEmpty()) return null;
+        boolean digitsOnly = sample.chars().allMatch(Character::isDigit);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sample.length(); i++) sb.append(digitsOnly ? TEXT.charAt(i % TEXT.length()) : (char) ('1' + i % 9));
+        return sb.toString();
     }
 
     private static void addNumeric(Map<String, Candidate> out, ParamConstraint p) {

@@ -130,6 +130,73 @@ class RunFindingsFixesTest {
     }
 
     /**
+     * MBCC：只有在 size=M 時，不合法的 color 才會被接受（API 的錯）。BCC 的基準列是 size=S，測不到；
+     * MBCC 的第 2 個基準列換成 size=M，同一個不合法的 color 再套一次就測到了。
+     */
+    @Test
+    void mbccSecondBaseFindsWhatBccMisses() throws Exception {
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s.createContext("/items", x -> {
+            String q = x.getRequestURI().getQuery() == null ? "" : x.getRequestURI().getQuery();
+            boolean colorOk = q.matches(".*color=(red|blue|green)(&.*|$)"), sizeOk = q.matches(".*size=(S|M)(&.*|$)");
+            boolean bug = q.contains("size=M") && !colorOk;
+            reply(x, (colorOk && sizeOk) || bug ? 200 : 400, "[]");
+        });
+        s.start();
+        try {
+            String swagger = """
+                    {"openapi":"3.0.0","paths":{"/items":{"get":{"parameters":[
+                      {"name":"color","in":"query","required":true,"schema":{"type":"string","enum":["red","blue","green"]}},
+                      {"name":"size","in":"query","required":true,"schema":{"type":"string","enum":["S","M"]}}],
+                      "responses":{"200":{"description":"ok"},"400":{"description":"bad"}}}}}}
+                    """;
+            String base = "http://127.0.0.1:" + s.getAddress().getPort();
+            Map<Combinations.Mode, ParamHttpVerifier.Report> reports = new java.util.EnumMap<>(Combinations.Mode.class);
+            for (Combinations.Mode mode : List.of(Combinations.Mode.BCC, Combinations.Mode.MBCC)) {
+                ParamTable table = new ParamAgent(null).generate(swagger, new SwaggerConstraintAnalyzer().decideStrategies(swagger), "", "", null);
+                ParamHttpVerifier v = new ParamHttpVerifier(SwaggerSpec.parse(swagger), base);
+                v.setCombination(mode);
+                reports.put(mode, v.verify(table));
+            }
+            java.util.function.Predicate<String> sizeMBug = m -> m.contains("size=M") && m.contains("color=notInEnumValue");
+            ParamHttpVerifier.Report bcc = reports.get(Combinations.Mode.BCC), mbcc = reports.get(Combinations.Mode.MBCC);
+            assertTrue(bcc.mbccBases.isEmpty());
+            assertTrue(bcc.apiSuspects.stream().noneMatch(sizeMBug), bcc.apiSuspects.toString());
+            assertEquals(1, mbcc.mbccBases.size(), mbcc.unresolved.toString());
+            assertTrue(mbcc.apiSuspects.stream().anyMatch(sizeMBug), mbcc.apiSuspects + " / " + mbcc.table.rows());
+            assertTrue(mbcc.table.size() > bcc.table.size(), "MBCC 的列比較多");
+        } finally {
+            s.stop(0);
+        }
+    }
+
+    /** 路徑參數的值寫在 Swagger 的 enum 裡卻被拒絕：是 API 和 Swagger 不一致，不能改成「資源不存在」。 */
+    @Test
+    void enumPathValueRejectedIsASpecMismatch() throws Exception {
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s.createContext("/years", x -> reply(x, x.getRequestURI().getPath().endsWith("/2023") ? 200 : 400, "{}"));
+        s.start();
+        try {
+            String swagger = """
+                    {"openapi":"3.0.0","paths":{"/years/{year}":{"get":{"parameters":[{"name":"year","in":"path","required":true,
+                      "schema":{"type":"integer","enum":[2023,202]}}],"responses":{"200":{"description":"ok"}}}}}}
+                    """;
+            ParamTable table = new ParamTable();
+            table.add(new TestRow("GET /years/{year}", TestRow.POSITIVE, Map.of("year", "2023"), "", "program", false));
+            table.add(new TestRow("GET /years/{year}", TestRow.POSITIVE, Map.of("year", "202"), "", "program", false));
+            ParamHttpVerifier.Report report = new ParamHttpVerifier(SwaggerSpec.parse(swagger), "http://127.0.0.1:" + s.getAddress().getPort()).verify(table);
+
+            assertTrue(report.table.find("GET /years/{year}", TestRow.POSITIVE).stream().anyMatch(r -> "202".equals(r.values().get("year"))),
+                    report.table.rows().toString());
+            assertTrue(report.table.find("GET /years/{year}", TestRow.NEG_4XX).stream().noneMatch(r -> "202".equals(r.values().get("year"))),
+                    report.table.rows().toString());
+            assertTrue(report.specMismatches.stream().anyMatch(m -> m.contains("202")), report.specMismatches.toString());
+        } finally {
+            s.stop(0);
+        }
+    }
+
+    /**
      * B 線 Agent 開著時，基準列也要先給程式修：Agent 選了不存在的 id（50）而且數量超過庫存，
      * 程式換真實 id、數量改下邊界就能成功，不需要呼叫 Agent；程式修不好才交給 Agent。
      */
