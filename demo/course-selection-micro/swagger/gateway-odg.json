@@ -1,0 +1,1310 @@
+{
+  "nodes": [
+    {
+      "id": 1,
+      "label": "GET /api/courses/{courseId}"
+    },
+    {
+      "id": 2,
+      "label": "PUT /api/courses/{courseId}"
+    },
+    {
+      "id": 3,
+      "label": "POST /api/courses/{courseId}/enrollments"
+    },
+    {
+      "id": 4,
+      "label": "GET /api/students"
+    },
+    {
+      "id": 5,
+      "label": "GET /api/courses/{courseId}/enrollments"
+    },
+    {
+      "id": 6,
+      "label": "GET /api/students/{studentId}"
+    },
+    {
+      "id": 7,
+      "label": "GET /api/courses/{courseId}/enrollments/{enrollmentId}"
+    },
+    {
+      "id": 8,
+      "label": "PUT /api/courses/{courseId}/enrollments/{enrollmentId}"
+    },
+    {
+      "id": 9,
+      "label": "DELETE /api/students/{studentId}"
+    },
+    {
+      "id": 10,
+      "label": "GET /api/health"
+    },
+    {
+      "id": 11,
+      "label": "DELETE /api/courses/{courseId}/enrollments/{enrollmentId}"
+    },
+    {
+      "id": 12,
+      "label": "POST /api/students"
+    },
+    {
+      "id": 13,
+      "label": "DELETE /api/courses/{courseId}"
+    },
+    {
+      "id": 14,
+      "label": "POST /api/courses"
+    },
+    {
+      "id": 15,
+      "label": "PUT /api/students/{studentId}"
+    },
+    {
+      "id": 16,
+      "label": "GET /api/courses"
+    }
+  ],
+  "edges": [
+    {
+      "from": 5,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "StartDate"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "EndPeriod"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Fee"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Credit"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "StartPeriod"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "EndDate"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Code"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Capac"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Semest"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Weekdai"
+    },
+    {
+      "from": 2,
+      "to": 16,
+      "label": "Titl"
+    },
+    {
+      "from": 13,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "StartDate"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "EndPeriod"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Fee"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Credit"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "StartPeriod"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "EndDate"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Code"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Capac"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Semest"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Weekdai"
+    },
+    {
+      "from": 14,
+      "to": 16,
+      "label": "Titl"
+    },
+    {
+      "from": 7,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 16,
+      "label": "CoursId"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Phone"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Interest"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Citi"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Email"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Depart"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "StudentName"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "BirthDate"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "StudentId"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Zip"
+    },
+    {
+      "from": 15,
+      "to": 12,
+      "label": "Grade"
+    },
+    {
+      "from": 6,
+      "to": 12,
+      "label": "StudentId"
+    },
+    {
+      "from": 4,
+      "to": 12,
+      "label": "Depart"
+    },
+    {
+      "from": 4,
+      "to": 12,
+      "label": "Grade"
+    },
+    {
+      "from": 9,
+      "to": 12,
+      "label": "StudentId"
+    },
+    {
+      "from": 3,
+      "to": 12,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 5,
+      "label": "StudentId"
+    },
+    {
+      "from": 15,
+      "to": 5,
+      "label": "StudentId"
+    },
+    {
+      "from": 6,
+      "to": 5,
+      "label": "StudentId"
+    },
+    {
+      "from": 8,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 5,
+      "label": "Statu"
+    },
+    {
+      "from": 8,
+      "to": 5,
+      "label": "Score"
+    },
+    {
+      "from": 8,
+      "to": 5,
+      "label": "EnrolId"
+    },
+    {
+      "from": 2,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 9,
+      "to": 5,
+      "label": "StudentId"
+    },
+    {
+      "from": 11,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 5,
+      "label": "EnrolId"
+    },
+    {
+      "from": 7,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 7,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 7,
+      "to": 5,
+      "label": "EnrolId"
+    },
+    {
+      "from": 3,
+      "to": 5,
+      "label": "Note"
+    },
+    {
+      "from": 3,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 5,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 5,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Email"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Citi"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "BirthDate"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Phone"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Depart"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Zip"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "StudentName"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Interest"
+    },
+    {
+      "from": 12,
+      "to": 15,
+      "label": "Grade"
+    },
+    {
+      "from": 6,
+      "to": 15,
+      "label": "StudentId"
+    },
+    {
+      "from": 4,
+      "to": 15,
+      "label": "Depart"
+    },
+    {
+      "from": 4,
+      "to": 15,
+      "label": "Grade"
+    },
+    {
+      "from": 9,
+      "to": 15,
+      "label": "StudentId"
+    },
+    {
+      "from": 3,
+      "to": 15,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Grade"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Depart"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "StudentName"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Interest"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Email"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Zip"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Phone"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "BirthDate"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "Citi"
+    },
+    {
+      "from": 12,
+      "to": 6,
+      "label": "StudentId"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Grade"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Depart"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "StudentName"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Interest"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Email"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Zip"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Phone"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "BirthDate"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "Citi"
+    },
+    {
+      "from": 15,
+      "to": 6,
+      "label": "StudentId"
+    },
+    {
+      "from": 4,
+      "to": 6,
+      "label": "Grade"
+    },
+    {
+      "from": 4,
+      "to": 6,
+      "label": "Depart"
+    },
+    {
+      "from": 9,
+      "to": 6,
+      "label": "StudentId"
+    },
+    {
+      "from": 3,
+      "to": 6,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 8,
+      "label": "StudentId"
+    },
+    {
+      "from": 5,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 15,
+      "to": 8,
+      "label": "StudentId"
+    },
+    {
+      "from": 6,
+      "to": 8,
+      "label": "StudentId"
+    },
+    {
+      "from": 2,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 9,
+      "to": 8,
+      "label": "StudentId"
+    },
+    {
+      "from": 11,
+      "to": 8,
+      "label": "EnrolId"
+    },
+    {
+      "from": 11,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 7,
+      "to": 8,
+      "label": "EnrolId"
+    },
+    {
+      "from": 7,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 8,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 8,
+      "label": "StudentId"
+    },
+    {
+      "from": 3,
+      "to": 8,
+      "label": "Note"
+    },
+    {
+      "from": 16,
+      "to": 2,
+      "label": "Semest"
+    },
+    {
+      "from": 5,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "StartDate"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "StartPeriod"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Titl"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Weekdai"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Code"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Fee"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Credit"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "EndPeriod"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Capac"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "Semest"
+    },
+    {
+      "from": 14,
+      "to": 2,
+      "label": "EndDate"
+    },
+    {
+      "from": 7,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 2,
+      "label": "CoursId"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Email"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Citi"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Zip"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Phone"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Interest"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Grade"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "Depart"
+    },
+    {
+      "from": 12,
+      "to": 4,
+      "label": "BirthDate"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "StudentId"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Email"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Citi"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Zip"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Phone"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Interest"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Grade"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "Depart"
+    },
+    {
+      "from": 15,
+      "to": 4,
+      "label": "BirthDate"
+    },
+    {
+      "from": 6,
+      "to": 4,
+      "label": "StudentId"
+    },
+    {
+      "from": 9,
+      "to": 4,
+      "label": "StudentId"
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "label": "StudentId"
+    },
+    {
+      "from": 8,
+      "to": 10,
+      "label": "Statu"
+    },
+    {
+      "from": 16,
+      "to": 1,
+      "label": "Semest"
+    },
+    {
+      "from": 5,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Credit"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "EndPeriod"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Semest"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Capac"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "EndDate"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "StartDate"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Fee"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "StartPeriod"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Titl"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Weekdai"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "Code"
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Credit"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "EndPeriod"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Semest"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Capac"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "EndDate"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "StartDate"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Fee"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "StartPeriod"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Titl"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Weekdai"
+    },
+    {
+      "from": 14,
+      "to": 1,
+      "label": "Code"
+    },
+    {
+      "from": 7,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 1,
+      "label": "CoursId"
+    },
+    {
+      "from": 16,
+      "to": 14,
+      "label": "Semest"
+    },
+    {
+      "from": 5,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Capac"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "StartPeriod"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Weekdai"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Fee"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "StartDate"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Semest"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Code"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "EndPeriod"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "EndDate"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Credit"
+    },
+    {
+      "from": 2,
+      "to": 14,
+      "label": "Titl"
+    },
+    {
+      "from": 13,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 7,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 14,
+      "label": "CoursId"
+    },
+    {
+      "from": 12,
+      "to": 7,
+      "label": "StudentId"
+    },
+    {
+      "from": 5,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 15,
+      "to": 7,
+      "label": "StudentId"
+    },
+    {
+      "from": 6,
+      "to": 7,
+      "label": "StudentId"
+    },
+    {
+      "from": 8,
+      "to": 7,
+      "label": "Score"
+    },
+    {
+      "from": 8,
+      "to": 7,
+      "label": "Statu"
+    },
+    {
+      "from": 8,
+      "to": 7,
+      "label": "EnrolId"
+    },
+    {
+      "from": 8,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 2,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 9,
+      "to": 7,
+      "label": "StudentId"
+    },
+    {
+      "from": 11,
+      "to": 7,
+      "label": "EnrolId"
+    },
+    {
+      "from": 11,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 7,
+      "label": "Note"
+    },
+    {
+      "from": 3,
+      "to": 7,
+      "label": "CoursId"
+    },
+    {
+      "from": 3,
+      "to": 7,
+      "label": "StudentId"
+    },
+    {
+      "from": 12,
+      "to": 3,
+      "label": "StudentId"
+    },
+    {
+      "from": 5,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 15,
+      "to": 3,
+      "label": "StudentId"
+    },
+    {
+      "from": 6,
+      "to": 3,
+      "label": "StudentId"
+    },
+    {
+      "from": 8,
+      "to": 3,
+      "label": "Score"
+    },
+    {
+      "from": 8,
+      "to": 3,
+      "label": "Statu"
+    },
+    {
+      "from": 8,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 8,
+      "to": 3,
+      "label": "EnrolId"
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 13,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 1,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 9,
+      "to": 3,
+      "label": "StudentId"
+    },
+    {
+      "from": 11,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 11,
+      "to": 3,
+      "label": "EnrolId"
+    },
+    {
+      "from": 7,
+      "to": 3,
+      "label": "CoursId"
+    },
+    {
+      "from": 7,
+      "to": 3,
+      "label": "EnrolId"
+    }
+  ]
+}

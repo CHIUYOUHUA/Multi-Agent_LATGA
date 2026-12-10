@@ -1,0 +1,552 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Course Selection Micro API (students)",
+    "version": "1.0.0",
+    "description": "選課系統微服務版的學生服務，直接送到這個服務（不經過 gateway）。依賴的服務停掉時回 503、逾時回 504。資料存在記憶體，重新啟動就回到初始狀態。"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:9101"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Student",
+      "description": "學生"
+    },
+    {
+      "name": "Course",
+      "description": "課程"
+    },
+    {
+      "name": "Enrollment",
+      "description": "選課"
+    },
+    {
+      "name": "Health",
+      "description": "服務狀態"
+    }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "服務狀態",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "服務正常",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/students": {
+      "get": {
+        "tags": [
+          "Student"
+        ],
+        "summary": "列出學生",
+        "operationId": "listStudents",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "頁碼",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "每頁筆數",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "department",
+            "in": "query",
+            "description": "系所",
+            "schema": {
+              "$ref": "#/components/schemas/Department"
+            }
+          },
+          {
+            "name": "grade",
+            "in": "query",
+            "description": "年級",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "學生清單",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Student"
+        ],
+        "summary": "新增學生",
+        "operationId": "createStudent",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已新增",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Student"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      }
+    },
+    "/api/students/{studentId}": {
+      "parameters": [
+        {
+          "name": "studentId",
+          "in": "path",
+          "required": true,
+          "description": "學號，一個大寫英文字母加 8 位數字",
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Z]\\d{8}$",
+            "example": "B11000001"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Student"
+        ],
+        "summary": "取得學生",
+        "operationId": "getStudent",
+        "responses": {
+          "200": {
+            "description": "學生",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Student"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Student"
+        ],
+        "summary": "更新學生",
+        "operationId": "updateStudent",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Student"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Student"
+        ],
+        "summary": "刪除學生",
+        "operationId": "deleteStudent",
+        "description": "學生還有修課中（enrolled）的課程時不能刪除，回 409。",
+        "responses": {
+          "204": {
+            "description": "已刪除"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "依賴的服務暫時無法使用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "依賴的服務沒有在時間內回應",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Department": {
+        "type": "string",
+        "enum": [
+          "CS",
+          "EE",
+          "ME",
+          "BA"
+        ],
+        "description": "系所"
+      },
+      "Address": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "city",
+          "zip"
+        ],
+        "properties": {
+          "city": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20
+          },
+          "zip": {
+            "type": "string",
+            "pattern": "^\\d{3,5}$"
+          }
+        }
+      },
+      "Contact": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "phone"
+        ],
+        "properties": {
+          "phone": {
+            "type": "string",
+            "pattern": "^09\\d{8}$",
+            "description": "手機號碼"
+          },
+          "address": {
+            "$ref": "#/components/schemas/Address"
+          }
+        }
+      },
+      "StudentUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "email",
+          "department",
+          "grade"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 100
+          },
+          "birthDate": {
+            "type": "string",
+            "format": "date",
+            "description": "1900-01-01 之後、今天之前"
+          },
+          "department": {
+            "$ref": "#/components/schemas/Department"
+          },
+          "grade": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "contact": {
+            "$ref": "#/components/schemas/Contact"
+          },
+          "interests": {
+            "type": "array",
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20
+            }
+          }
+        }
+      },
+      "StudentCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "studentId",
+          "name",
+          "email",
+          "department",
+          "grade"
+        ],
+        "properties": {
+          "studentId": {
+            "type": "string",
+            "pattern": "^[A-Z]\\d{8}$",
+            "description": "學號，不能重複"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 100
+          },
+          "birthDate": {
+            "type": "string",
+            "format": "date",
+            "description": "1900-01-01 之後、今天之前"
+          },
+          "department": {
+            "$ref": "#/components/schemas/Department"
+          },
+          "grade": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "contact": {
+            "$ref": "#/components/schemas/Contact"
+          },
+          "interests": {
+            "type": "array",
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20
+            }
+          }
+        }
+      },
+      "Student": {
+        "type": "object",
+        "properties": {
+          "studentId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 100
+          },
+          "birthDate": {
+            "type": "string",
+            "format": "date",
+            "description": "1900-01-01 之後、今天之前"
+          },
+          "department": {
+            "$ref": "#/components/schemas/Department"
+          },
+          "grade": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "contact": {
+            "$ref": "#/components/schemas/Contact"
+          },
+          "interests": {
+            "type": "array",
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20
+            }
+          }
+        }
+      },
+      "StudentPage": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Student"
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "請求內容不符合規則",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "找不到資源",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "和現有資料衝突",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Content-Type 必須是 application/json",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

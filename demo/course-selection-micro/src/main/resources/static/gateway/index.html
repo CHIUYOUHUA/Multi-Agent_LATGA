@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>選課系統示範</title>
+<style>
+  :root { --ink: #1f2933; --muted: #617080; --line: #d9e0e6; --bg: #f5f7f8; --card: #fff; --accent: #2f5d9e; --danger: #b3261e; --ok: #2e7d32; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 24px; }
+  h1 { margin: 0; font-size: 20px; }
+  nav { display: flex; gap: 4px; margin-top: 12px; }
+  nav button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 14px; font-size: 15px; color: var(--muted); cursor: pointer; }
+  nav button[aria-selected="true"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+  main { max-width: 1040px; margin: 0 auto; padding: 20px 16px 48px; }
+  section { display: none; }
+  section.active { display: block; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-wrap { overflow-x: auto; }
+  form.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  input, select { font: inherit; color: var(--ink); padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; width: 100%; }
+  button.action { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.quiet { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer; }
+  button.danger { color: var(--danger); border-color: #e5c1be; }
+  .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #eef2f6; color: var(--muted); }
+  .tag.enrolled { background: #e3ecf8; color: var(--accent); }
+  .tag.completed { background: #e6f2e7; color: var(--ok); }
+  .tag.dropped { background: #f6e9e8; color: var(--danger); }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .status { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 10px 16px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 14px; max-width: calc(100% - 32px); }
+  .status.error { background: var(--danger); }
+  .status[hidden] { display: none; }
+  .empty { color: var(--muted); padding: 12px 8px; }
+  footer { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>選課系統示範</h1>
+  <nav role="tablist">
+    <button role="tab" data-tab="students" aria-selected="true">學生</button>
+    <button role="tab" data-tab="courses" aria-selected="false">課程</button>
+    <button role="tab" data-tab="enrollments" aria-selected="false">選課</button>
+  </nav>
+</header>
+<main>
+  <section id="students" class="active">
+    <div class="card">
+      <h2>新增學生</h2>
+      <form id="student-form" class="grid">
+        <label>學號<input name="studentId" required pattern="[A-Z][0-9]{8}" placeholder="B12345678"></label>
+        <label>姓名<input name="name" required maxlength="30"></label>
+        <label>電子郵件<input name="email" type="email" required maxlength="100"></label>
+        <label>生日<input name="birthDate" type="date" min="1900-01-01"></label>
+        <label>系所
+          <select name="department"><option>CS</option><option>EE</option><option>ME</option><option>BA</option></select>
+        </label>
+        <label>年級<input name="grade" type="number" min="1" max="4" value="1" required></label>
+        <label>手機<input name="phone" pattern="09[0-9]{8}" placeholder="0912345678"></label>
+        <label>城市<input name="city" maxlength="20"></label>
+        <label>郵遞區號<input name="zip" pattern="[0-9]{3,5}"></label>
+        <button class="action">新增</button>
+      </form>
+      <p class="hint">手機沒填就不送聯絡資料；城市和郵遞區號要一起填。</p>
+    </div>
+    <div class="card">
+      <form id="student-filter" class="grid" style="margin-bottom:12px">
+        <label>依系所篩選
+          <select name="department"><option value="">全部</option><option>CS</option><option>EE</option><option>ME</option><option>BA</option></select>
+        </label>
+        <label>依年級篩選
+          <select name="grade"><option value="">全部</option><option>1</option><option>2</option><option>3</option><option>4</option></select>
+        </label>
+      </form>
+      <div class="table-wrap"><table id="student-table"></table></div>
+    </div>
+  </section>
+
+  <section id="courses">
+    <div class="card">
+      <h2>新增課程</h2>
+      <form id="course-form" class="grid">
+        <label>課程代碼<input name="code" required pattern="[A-Z]{2,4}[0-9]{3}" placeholder="CS201"></label>
+        <label>課名<input name="title" required maxlength="100"></label>
+        <label>學分<input name="credits" type="number" min="1" max="4" value="3" required></label>
+        <label>人數上限<input name="capacity" type="number" min="1" max="200" value="30" required></label>
+        <label>學費<input name="fee" type="number" min="0" max="20000" step="any" value="0"></label>
+        <label>學期<input name="semester" required pattern="[0-9]{3}-[12]" value="114-1"></label>
+        <label>星期
+          <select name="weekday"><option>MON</option><option>TUE</option><option>WED</option><option>THU</option><option>FRI</option></select>
+        </label>
+        <label>開始節次<input name="startPeriod" type="number" min="1" max="10" value="1" required></label>
+        <label>結束節次<input name="endPeriod" type="number" min="1" max="10" value="2" required></label>
+        <label>開課日<input name="startDate" type="date" value="2025-09-01" required></label>
+        <label>結束日<input name="endDate" type="date" value="2026-01-16" required></label>
+        <button class="action">新增</button>
+      </form>
+    </div>
+    <div class="card">
+      <form id="course-filter" class="grid" style="margin-bottom:12px">
+        <label>學期<input name="semester" placeholder="例如 114-1" pattern="[0-9]{3}-[12]"></label>
+        <label>關鍵字<input name="keyword" maxlength="50" placeholder="課名或代碼"></label>
+        <button class="quiet">篩選</button>
+      </form>
+      <div class="table-wrap"><table id="course-table"></table></div>
+    </div>
+  </section>
+
+  <section id="enrollments">
+    <div class="card">
+      <h2>選課</h2>
+      <form id="enroll-form" class="grid">
+        <label>課程<select name="courseId" id="enroll-course"></select></label>
+        <label>學生<select name="studentId" id="enroll-student"></select></label>
+        <label>備註<input name="note" maxlength="200"></label>
+        <button class="action">選課</button>
+      </form>
+      <p class="hint">重複選課、額滿、和同學期其他課衝堂會被拒絕；同一學期最多 25 學分。</p>
+    </div>
+    <div class="card">
+      <h2 id="enroll-title">選課名單</h2>
+      <div class="table-wrap"><table id="enroll-table"></table></div>
+    </div>
+  </section>
+  <footer>API 規格：<a href="/openapi.json">openapi.json</a>。資料存在記憶體，重新啟動服務就回到初始狀態。</footer>
+</main>
+<div id="status" class="status" role="status" hidden></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let statusTimer;
+
+function say(message, isError) {
+  const el = $('#status');
+  el.textContent = message;
+  el.className = 'status' + (isError ? ' error' : '');
+  el.hidden = false;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => { el.hidden = true; }, 3500);
+}
+
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+}
+
+async function api(method, path, body, headers) {
+  const res = await fetch(path, {
+    method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(headers || {}) },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error(data?.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function run(action, done) {
+  action().then(r => { if (done) say(done); return r; }).catch(e => say(e.message, true));
+}
+
+const schedule = c => c.schedule.map(s => `${s.weekday} ${s.startPeriod}-${s.endPeriod}`).join('、');
+
+// ── 學生 ──
+
+async function loadStudents() {
+  const f = new FormData($('#student-filter'));
+  const q = new URLSearchParams({ size: 100 });
+  if (f.get('department')) q.set('department', f.get('department'));
+  if (f.get('grade')) q.set('grade', f.get('grade'));
+  const page = await api('GET', '/api/students?' + q);
+  window.students = Object.fromEntries(page.items.map(s => [s.studentId, s]));
+  $('#student-table').innerHTML = '<thead><tr><th>學號</th><th>姓名</th><th>系所</th><th class="num">年級</th><th>電子郵件</th><th>手機</th><th></th></tr></thead><tbody>'
+    + (page.items.map(s => `<tr><td>${esc(s.studentId)}</td><td>${esc(s.name)}</td><td>${esc(s.department)}</td><td class="num">${s.grade}</td><td>${esc(s.email)}</td><td>${esc(s.contact?.phone)}</td>
+        <td class="row-actions"><button class="quiet" data-rename="${esc(s.studentId)}">改名</button><button class="quiet" data-grade="${esc(s.studentId)}">升年級</button><button class="quiet danger" data-del-student="${esc(s.studentId)}">刪除</button></td></tr>`).join('')
+      || '<tr><td colspan="7" class="empty">沒有學生</td></tr>') + '</tbody>';
+}
+
+/** PUT 要送完整內容，學號放在路徑。 */
+function studentBody(s, changes) {
+  const { studentId, ...rest } = s;
+  return { ...rest, ...changes };
+}
+
+$('#student-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = { studentId: f.get('studentId'), name: f.get('name'), email: f.get('email'), department: f.get('department'), grade: Number(f.get('grade')) };
+  if (f.get('birthDate')) body.birthDate = f.get('birthDate');
+  if (f.get('phone')) {
+    body.contact = { phone: f.get('phone') };
+    if (f.get('city') || f.get('zip')) body.contact.address = { city: f.get('city'), zip: f.get('zip') };
+  }
+  run(async () => { await api('POST', '/api/students', body); e.target.reset(); await loadStudents(); }, '已新增學生');
+});
+
+$('#student-filter').addEventListener('change', () => run(loadStudents));
+
+$('#student-table').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.delStudent) run(async () => { await api('DELETE', '/api/students/' + d.delStudent); await loadStudents(); }, '已刪除學生');
+  if (d.rename) {
+    const s = window.students[d.rename];
+    const name = prompt('新的姓名', s.name);
+    if (name === null) return;
+    run(async () => { await api('PUT', '/api/students/' + s.studentId, studentBody(s, { name })); await loadStudents(); }, '已更新姓名');
+  }
+  if (d.grade) {
+    const s = window.students[d.grade];
+    run(async () => { await api('PUT', '/api/students/' + s.studentId, studentBody(s, { grade: s.grade + 1 })); await loadStudents(); }, '已升年級');
+  }
+});
+
+// ── 課程 ──
+
+async function loadCourses() {
+  const f = new FormData($('#course-filter'));
+  const q = new URLSearchParams();
+  if (f.get('semester')) q.set('semester', f.get('semester'));
+  if (f.get('keyword')) q.set('keyword', f.get('keyword'));
+  const list = await api('GET', '/api/courses' + (q.toString() ? '?' + q : ''));
+  $('#course-table').innerHTML = '<thead><tr><th>ID</th><th>代碼</th><th>課名</th><th>學期</th><th>時段</th><th class="num">學分</th><th class="num">人數</th><th class="num">學費</th><th></th></tr></thead><tbody>'
+    + (list.items.map(c => `<tr><td>${c.courseId}</td><td>${esc(c.code)}</td><td>${esc(c.title)}</td><td>${esc(c.semester)}</td><td>${esc(schedule(c))}</td>
+        <td class="num">${c.credits}</td><td class="num">${c.enrolled}/${c.capacity}</td><td class="num">${c.fee}</td>
+        <td class="row-actions"><button class="quiet" data-roster="${c.courseId}">選課名單</button><button class="quiet danger" data-del-course="${c.courseId}">刪除</button></td></tr>`).join('')
+      || '<tr><td colspan="9" class="empty">沒有課程</td></tr>') + '</tbody>';
+}
+
+$('#course-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = {
+    code: f.get('code'), title: f.get('title'), credits: Number(f.get('credits')), capacity: Number(f.get('capacity')),
+    fee: Number(f.get('fee') || 0), semester: f.get('semester'),
+    schedule: [{ weekday: f.get('weekday'), startPeriod: Number(f.get('startPeriod')), endPeriod: Number(f.get('endPeriod')) }],
+    startDate: f.get('startDate'), endDate: f.get('endDate')
+  };
+  run(async () => { await api('POST', '/api/courses', body); await loadCourses(); }, '已新增課程');
+});
+
+$('#course-filter').addEventListener('submit', e => { e.preventDefault(); run(loadCourses); });
+
+$('#course-table').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.delCourse) run(async () => { await api('DELETE', '/api/courses/' + d.delCourse); await loadCourses(); }, '已刪除課程');
+  if (d.roster) { showTab('enrollments', d.roster); }
+});
+
+// ── 選課 ──
+
+async function loadEnrollTab(courseId) {
+  const [courses, students] = await Promise.all([api('GET', '/api/courses'), api('GET', '/api/students?size=100')]);
+  const courseSelect = $('#enroll-course');
+  const keep = courseId || courseSelect.value;
+  courseSelect.innerHTML = courses.items.map(c => `<option value="${c.courseId}">${esc(c.code)} ${esc(c.title)}（${esc(c.semester)}）</option>`).join('');
+  if (keep) courseSelect.value = keep;
+  $('#enroll-student').innerHTML = students.items.map(s => `<option value="${esc(s.studentId)}">${esc(s.studentId)} ${esc(s.name)}</option>`).join('');
+  await loadRoster();
+}
+
+async function loadRoster() {
+  const id = $('#enroll-course').value;
+  if (!id) { $('#enroll-table').innerHTML = '<tbody><tr><td class="empty">還沒有課程</td></tr></tbody>'; return; }
+  const list = await api('GET', `/api/courses/${id}/enrollments`);
+  $('#enroll-title').textContent = '選課名單：' + $('#enroll-course').selectedOptions[0].textContent;
+  $('#enroll-table').innerHTML = '<thead><tr><th>編號</th><th>學號</th><th>狀態</th><th class="num">成績</th><th>備註</th><th></th></tr></thead><tbody>'
+    + (list.items.map(x => `<tr><td>${x.enrollmentId}</td><td>${esc(x.studentId)}</td><td><span class="tag ${esc(x.status)}">${esc(x.status)}</span></td>
+        <td class="num">${x.score ?? ''}</td><td>${esc(x.note)}</td>
+        <td class="row-actions">${x.status === 'dropped' ? '' : `<button class="quiet" data-score="${x.enrollmentId}">完成並給成績</button><button class="quiet danger" data-drop="${x.enrollmentId}">退選</button>`}</td></tr>`).join('')
+      || '<tr><td colspan="6" class="empty">還沒有人選這門課</td></tr>') + '</tbody>';
+}
+
+$('#enroll-course').addEventListener('change', () => run(loadRoster));
+
+$('#enroll-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = { studentId: f.get('studentId') };
+  if (f.get('note')) body.note = f.get('note');
+  run(async () => {
+    await api('POST', `/api/courses/${f.get('courseId')}/enrollments`, body, { 'X-Request-Id': uuid() });
+    e.target.note.value = '';
+    await loadRoster();
+  }, '已選課');
+});
+
+$('#enroll-table').addEventListener('click', e => {
+  const d = e.target.dataset;
+  const course = $('#enroll-course').value;
+  if (d.drop) run(async () => { await api('DELETE', `/api/courses/${course}/enrollments/${d.drop}`); await loadRoster(); }, '已退選');
+  if (d.score) {
+    const value = prompt('成績（0～100）', '80');
+    if (value === null) return;
+    run(async () => { await api('PUT', `/api/courses/${course}/enrollments/${d.score}`, { status: 'completed', score: Number(value) }); await loadRoster(); }, '已登錄成績');
+  }
+});
+
+// ── 分頁 ──
+
+const loaders = { students: () => loadStudents(), courses: () => loadCourses(), enrollments: id => loadEnrollTab(id) };
+
+function showTab(tab, arg) {
+  document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === tab));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === tab));
+  run(() => loaders[tab](arg));
+}
+
+document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+run(loadStudents);
+</script>
+</body>
+</html>

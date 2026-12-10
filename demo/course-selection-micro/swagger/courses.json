@@ -1,0 +1,572 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Course Selection Micro API (courses)",
+    "version": "1.0.0",
+    "description": "選課系統微服務版的課程服務，直接送到這個服務（不經過 gateway）。依賴的服務停掉時回 503、逾時回 504。資料存在記憶體，重新啟動就回到初始狀態。"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:9102"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Student",
+      "description": "學生"
+    },
+    {
+      "name": "Course",
+      "description": "課程"
+    },
+    {
+      "name": "Enrollment",
+      "description": "選課"
+    },
+    {
+      "name": "Health",
+      "description": "服務狀態"
+    }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "服務狀態",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "服務正常",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/courses": {
+      "get": {
+        "tags": [
+          "Course"
+        ],
+        "summary": "列出課程",
+        "operationId": "listCourses",
+        "parameters": [
+          {
+            "name": "semester",
+            "in": "query",
+            "description": "學期，例如 114-1",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{3}-[12]$"
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "description": "課名或課程代碼包含的文字",
+            "schema": {
+              "type": "string",
+              "maxLength": 50
+            }
+          },
+          {
+            "name": "minCredits",
+            "in": "query",
+            "description": "最少學分，不能大於 maxCredits",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            }
+          },
+          {
+            "name": "maxCredits",
+            "in": "query",
+            "description": "最多學分",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "課程清單",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "503": {
+            "description": "依賴的服務暫時無法使用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "依賴的服務沒有在時間內回應",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Course"
+        ],
+        "summary": "新增課程",
+        "operationId": "createCourse",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已新增",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Course"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      }
+    },
+    "/api/courses/{courseId}": {
+      "parameters": [
+        {
+          "name": "courseId",
+          "in": "path",
+          "required": true,
+          "description": "課程編號",
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1,
+            "example": 1
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Course"
+        ],
+        "summary": "取得課程",
+        "operationId": "getCourse",
+        "responses": {
+          "200": {
+            "description": "課程",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Course"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "依賴的服務暫時無法使用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "依賴的服務沒有在時間內回應",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Course"
+        ],
+        "summary": "更新課程",
+        "operationId": "updateCourse",
+        "description": "容納人數不能少於目前選課人數，課程代碼不能和其他課程重複，否則回 409。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Course"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "503": {
+            "description": "依賴的服務暫時無法使用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "依賴的服務沒有在時間內回應",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Course"
+        ],
+        "summary": "刪除課程",
+        "operationId": "deleteCourse",
+        "description": "還有人選課（enrolled）時不能刪除，回 409。",
+        "responses": {
+          "204": {
+            "description": "已刪除"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "依賴的服務暫時無法使用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "依賴的服務沒有在時間內回應",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ScheduleSlot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "weekday",
+          "startPeriod",
+          "endPeriod"
+        ],
+        "description": "endPeriod 不能小於 startPeriod",
+        "properties": {
+          "weekday": {
+            "type": "string",
+            "enum": [
+              "MON",
+              "TUE",
+              "WED",
+              "THU",
+              "FRI"
+            ]
+          },
+          "startPeriod": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "endPeriod": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "CourseInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "title",
+          "credits",
+          "capacity",
+          "semester",
+          "schedule",
+          "startDate",
+          "endDate"
+        ],
+        "description": "endDate 必須晚於 startDate",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z]{2,4}\\d{3}$",
+            "description": "課程代碼，不能重複"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "credits": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "capacity": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 200
+          },
+          "fee": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 20000,
+            "default": 0
+          },
+          "semester": {
+            "type": "string",
+            "pattern": "^\\d{3}-[12]$"
+          },
+          "schedule": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "$ref": "#/components/schemas/ScheduleSlot"
+            }
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "Course": {
+        "type": "object",
+        "properties": {
+          "courseId": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z]{2,4}\\d{3}$",
+            "description": "課程代碼，不能重複"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "credits": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "capacity": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 200
+          },
+          "fee": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 20000,
+            "default": 0
+          },
+          "semester": {
+            "type": "string",
+            "pattern": "^\\d{3}-[12]$"
+          },
+          "schedule": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "$ref": "#/components/schemas/ScheduleSlot"
+            }
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "enrolled": {
+            "type": "integer",
+            "description": "目前選課人數"
+          }
+        }
+      },
+      "CourseList": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Course"
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "請求內容不符合規則",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "找不到資源",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "和現有資料衝突",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Content-Type 必須是 application/json",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}
