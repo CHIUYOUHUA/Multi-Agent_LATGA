@@ -11,8 +11,8 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
- * 埋入的錯誤開關，只能在啟動時指定（--faults=M01,M02），沒有任何 API 可以開關。
- * 預設全部關閉，是正確版本。錯誤清單在 FAULTS.md，openapi 只寫正確的規則。
+ * 埋入錯誤用的開關，只能在啟動時指定（--faults=M01,M02），沒有任何 API 可以開關。
+ * 目前沒有埋任何錯誤（等討論後再埋，候選清單在 docs/微服務錯誤候選清單.md），開關先保留。
  */
 @Component
 public class Faults {

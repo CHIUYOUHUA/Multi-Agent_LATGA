@@ -41,4 +41,4 @@ java -jar target/course-selection-micro-1.0.0.jar
 
 ## 埋入的錯誤
 
-預設全部關閉。開法和單體版一樣：`--faults=M01`。清單在 `FAULTS.md`，**不要給 LATGA**。
+**目前沒有埋任何錯誤**，等討論後再埋。開關（`--faults=`）先保留；候選清單和試跑結果在 LATGA 的 `docs/微服務錯誤候選清單.md`，**不要給 LATGA**。

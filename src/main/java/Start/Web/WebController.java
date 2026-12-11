@@ -145,7 +145,7 @@ public class WebController {
     @GetMapping("/micro")
     public String micro(Model model) {
         model.addAttribute("title", "LATGA Microservice Testing");
-        model.addAttribute("version", "v6 - microservice");
+        model.addAttribute("version", "v5 - microservice");
         return "MICRO";
     }
 
