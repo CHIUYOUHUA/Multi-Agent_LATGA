@@ -70,21 +70,22 @@ public class ChatModelSelectorConfig {
         try {
             if ("claude".equalsIgnoreCase(llmApi)) {
                 System.out.println("[Agent LLM] LangChain4j 使用 Claude：" + anthropicModel);
-                return AnthropicChatModel.builder()
+                // 比較新的 Claude 模型不接受 temperature：agent.temperature 設成負數就不送
+                var claude = AnthropicChatModel.builder()
                         .apiKey(anthropicKey)
                         .modelName(anthropicModel)
-                        .temperature(temperature)
                         .maxTokens(4096)
-                        .timeout(timeout)
-                        .build();
+                        .timeout(timeout);
+                if (temperature >= 0) claude.temperature(temperature);
+                return claude.build();
             }
             System.out.println("[Agent LLM] LangChain4j 使用 OpenAI：" + openAiModel);
             OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
                     // 地端服務通常不檢查金鑰，但套件要求不能是空的
                     .apiKey(openAiKey.isBlank() && !openAiBaseUrl.isBlank() ? "not-needed" : openAiKey)
                     .modelName(openAiModel)
-                    .temperature(temperature)
                     .timeout(timeout);
+            if (temperature >= 0) builder.temperature(temperature);
             if (!openAiBaseUrl.isBlank()) builder.baseUrl(langChain4jBaseUrl(openAiBaseUrl));
             return builder.build();
         } catch (RuntimeException e) {

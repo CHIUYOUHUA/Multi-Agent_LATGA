@@ -126,7 +126,7 @@ public final class MicroTargets {
         return out;
     }
 
-    static JsonNode read(String json) {
+    public static JsonNode read(String json) {
         try {
             return JSON.readTree(json);
         } catch (Exception e) {

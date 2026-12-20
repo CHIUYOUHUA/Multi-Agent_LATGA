@@ -142,8 +142,10 @@ public class KarateGeneratorGPT {
     private volatile String  pendingSessionId   = "";
     /** v3.1：每個 Endpoint 最多問幾個問題（0 = 使用預設 2~3 個） */
     private volatile int     pendingMaxQuestions = 0;
-    /** 最近一次執行的上下文（給 getVersionManager() 用） */
+    /** 最近一次執行的上下文（給 getVersionManager()、lastOutput() 用） */
     private volatile RunContext lastCtx;
+    /** 微服務：下一次 execute 用的參照真實值（execute 開始時複製進 RunContext）。 */
+    private volatile List<Karate.micro.RelatedValues.Source> pendingRelatedValues = List.of();
 
     /**
      * true  = 新流程：B 線（問答 + 參數 Agent）產生參數表，和 A 線骨架分開，最後合併。
@@ -245,6 +247,7 @@ public class KarateGeneratorGPT {
         // 本次執行專用的狀態(不再放在單例欄位上)
         RunContext ctx = new RunContext(mode, fileDataList, customPrompt,
                 pendingInteractive, pendingSessionId, pendingMaxQuestions);
+        ctx.relatedValues = pendingRelatedValues;
         this.lastCtx = ctx;
         ctx.metrics.put("config", "agentA", agentAOn());
         ctx.metrics.put("config", "agentB", agentBOn());
@@ -643,6 +646,7 @@ public class KarateGeneratorGPT {
         System.out.println("\n[STEP 8] [B] Verify parameters over HTTP");
         SwaggerSpec spec = SwaggerSpec.parse(swaggerContent);
         ParamHttpVerifier verifier = new ParamHttpVerifier(spec, spec.serverUrl());
+        verifier.setRelated(ctx.relatedValues);
         Karate.agent.ParamRepairStage stage = agentBOn() ? new Karate.agent.ParamRepairStage(spec, verifier, agentChatModel) : null;
         if (stage != null) verifier.setBaseRepair(stage::repairBase);
         Combinations.Mode mode = Combinations.Mode.MBCC;
@@ -704,6 +708,9 @@ public class KarateGeneratorGPT {
         }
         ctx.confirmedParams = report.table.confirmed();
         ctx.paramBases = report.bases;
+        ctx.paramBaseSets = report.allBases;
+        ctx.cachedBases = report.cachedBases;
+        if (!report.cachedBases.isEmpty()) ctx.metrics.put("bLine", "cachedBases", report.cachedBases);
         // 微服務的跨服務測試（SDG）要用真的被 API 接受過的請求，所以把基準列也記下來
         ctx.metrics.put("bLine", "bases", report.bases);
         ctx.verifiedParams = report.table;
@@ -1769,6 +1776,22 @@ public class KarateGeneratorGPT {
         return results;
     }
 
+    /** 微服務：下一次 execute 用的參照真實值（服務相依圖）；null 是沒有。 */
+    public void setRelatedValues(List<Karate.micro.RelatedValues.Source> related) {
+        this.pendingRelatedValues = related == null ? List.of() : List.copyOf(related);
+    }
+
+    /** 一次執行的結果：存檔的內容、檔案和實驗指標檔。 */
+    public record Output(String feature, Path file, Path metrics) {}
+
+    /** 最近一次 execute 的結果；還沒執行或沒有存檔時是 null。微服務平行產生時每個對象各用一個產生器。 */
+    public Output lastOutput() {
+        RunContext c = lastCtx;
+        if (c == null || c.savedScript == null) return null;
+        Path metrics = Paths.get("output", "metrics", c.runId + ".json");
+        return new Output(c.savedScript, c.savedFile, Files.exists(metrics) ? metrics : null);
+    }
+
     public VersionManager getVersionManager() {
         RunContext c = lastCtx;
         return c != null ? c.versions : new VersionManager();
@@ -2045,7 +2068,8 @@ public class KarateGeneratorGPT {
         reportFailureSuspects(ctx);
 
         System.out.println("[SAVE] Writing file...");
-        saveKarateFileDirectly(finalContent, customPrompt);
+        ctx.savedFile = saveKarateFileDirectly(finalContent, customPrompt);
+        ctx.savedScript = finalContent;
         return finalContent;
     }
 
@@ -2080,7 +2104,8 @@ public class KarateGeneratorGPT {
         if (!levelsEnabled || swaggerContent == null || swaggerContent.isEmpty()) return content;
         try {
             SwaggerSpec spec = SwaggerSpec.parse(swaggerContent).withConfirmed(ctx.confirmedParams);
-            CaseLevels.Result r = CaseLevels.apply(content, spec, ctx.verifiedParams, ctx.paramBases, ctx.lastRecords);
+            CaseLevels.Result r = CaseLevels.apply(content, spec, ctx.verifiedParams,
+                    CaseLevels.baseSets(ctx.paramBases, ctx.paramBaseSets), ctx.cachedBases, ctx.lastRecords);
             System.out.println("[SAVE] 案例分級：" + r.counts());
             ctx.metrics.put("levels", "counts", r.counts().entrySet().stream()
                     .collect(java.util.stream.Collectors.toMap(e -> e.getKey().name(), Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new)));
@@ -2092,7 +2117,8 @@ public class KarateGeneratorGPT {
         }
     }
 
-    private void saveKarateFileDirectly(String content, String customPrompt) {
+    /** @return 存的檔案；失敗是 null */
+    private Path saveKarateFileDirectly(String content, String customPrompt) {
         try {
             String filename = "karate_test";
             Matcher m = Pattern.compile("^Feature:\\s*(.+)$", Pattern.MULTILINE).matcher(content);
@@ -2104,15 +2130,26 @@ public class KarateGeneratorGPT {
             }
             String ts = java.time.LocalDateTime.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
-            filename = filename + "_" + ts + ".feature";
             Path outputDir  = Paths.get(karateSaver.getConfig().getOutputDirectory());
             if (!Files.exists(outputDir)) Files.createDirectories(outputDir);
-            Path outputPath = outputDir.resolve(filename);
-            Files.writeString(outputPath, content, StandardCharsets.UTF_8);
-            System.out.println("    " + filename + " 已保存至：" + outputPath +
+            // 同名的 API 在同一秒存檔（微服務平行產生）時不覆蓋，後面加 _2、_3
+            Path outputPath = null;
+            for (int n = 1; outputPath == null; n++) {
+                Path p = outputDir.resolve(filename + "_" + ts + (n == 1 ? "" : "_" + n) + ".feature");
+                try {
+                    Files.writeString(p, content, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW,
+                            java.nio.file.StandardOpenOption.WRITE);
+                    outputPath = p;
+                } catch (java.nio.file.FileAlreadyExistsException taken) {
+                    if (n >= 100) throw taken;
+                }
+            }
+            System.out.println("    " + outputPath.getFileName() + " 已保存至：" + outputPath +
                     " (" + Files.size(outputPath) + " bytes)");
+            return outputPath;
         } catch (Exception e) {
             System.err.println(" 保存檔案失敗: " + e.getMessage());
+            return null;
         }
     }
 
@@ -2166,6 +2203,10 @@ public class KarateGeneratorGPT {
      * Returns empty string if no suitable endpoint is found or the request fails.
      */
     private String fetchApiValues(String enrichedPrompt, String serverBaseUrl) {
+        return Karate.micro.RequestGate.call(() -> fetchApiValuesNow(enrichedPrompt, serverBaseUrl));
+    }
+
+    private String fetchApiValuesNow(String enrichedPrompt, String serverBaseUrl) {
         if (enrichedPrompt == null || serverBaseUrl == null || serverBaseUrl.isEmpty())
             return "";
 

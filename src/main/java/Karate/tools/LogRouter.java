@@ -22,7 +22,11 @@ public final class LogRouter extends PrintStream {
 
     private static final int MAX_REASON_LENGTH = 100;
     private static final Map<Thread, ByteArrayOutputStream> BUFFERS = new ConcurrentHashMap<>();
-    private static volatile int muted;
+    /**
+     * Karate 執行時不顯示它自己印的內容。靜音只算在開始執行 Karate 的那個執行緒和它開出來的執行緒（Karate 自己的）：
+     * 微服務平行產生時，一個對象在跑 Karate，其他對象的 log 照常印。
+     */
+    private static final InheritableThreadLocal<java.util.concurrent.atomic.AtomicInteger> MUTED = new InheritableThreadLocal<>();
     private static LogRouter installed;
 
     private final PrintStream target;
@@ -60,13 +64,21 @@ public final class LogRouter extends PrintStream {
     }
 
     /** 不顯示 Karate 執行時直接印到主控台的內容。 */
-    public static synchronized void mute() {
+    public static void mute() {
         install();
-        muted++;
+        java.util.concurrent.atomic.AtomicInteger m = MUTED.get();
+        if (m == null) MUTED.set(m = new java.util.concurrent.atomic.AtomicInteger());
+        m.incrementAndGet();
     }
 
-    public static synchronized void unmute() {
-        muted = Math.max(0, muted - 1);
+    public static void unmute() {
+        java.util.concurrent.atomic.AtomicInteger m = MUTED.get();
+        if (m != null) m.updateAndGet(v -> Math.max(0, v - 1));
+    }
+
+    private static boolean muted() {
+        java.util.concurrent.atomic.AtomicInteger m = MUTED.get();
+        return m != null && m.get() > 0;
     }
 
     /**
@@ -96,14 +108,14 @@ public final class LogRouter extends PrintStream {
     public synchronized void write(byte[] buf, int off, int len) {
         ByteArrayOutputStream b = BUFFERS.get(Thread.currentThread());
         if (b != null) b.write(buf, off, len);
-        else if (muted == 0) target.write(buf, off, len);
+        else if (!muted()) target.write(buf, off, len);
     }
 
     @Override
     public synchronized void write(int c) {
         ByteArrayOutputStream b = BUFFERS.get(Thread.currentThread());
         if (b != null) b.write(c);
-        else if (muted == 0) target.write(c);
+        else if (!muted()) target.write(c);
     }
 
     @Override

@@ -46,17 +46,43 @@
 
 ## 三、三級分法（由上往下判斷，符合第一條就停）
 
+**重要＝回歸測試（`@regression`）：** 程式每改一次就重跑，確認原本會動的還會動、修好的錯沒有再出現。
+因為很常跑，所以同一件事只留一列。新的錯靠完整測試（中等、次要）去找。
+
+**MBCC 有兩組基準列（2026-12-20 起）：** 每一列先找出它是從哪一組基準換出來的（和哪一組差最少個值，一樣少時算第一組），
+再和那一組比。第一組基準列進回歸集；第二組也是正常路徑，但進回歸集只是重複確認，所以放中等最前面。
+基準列的數目是我們自己訂的預設（`latga.mbcc.bases=2`，可以調），沒有論文規定要幾組。
+
 | # | 條件 | 等級 | 標籤 |
 |---|---|---|---|
 | 1 | 最後一次執行回 5xx、預期拒絕卻成功、預期接受卻被拒絕（已經找到的問題） | 重要 | `@important @regression @known-issue` |
-| 2 | 端點沒有確認過的基準列 | 次要 | `@minor @unconfirmed` |
+| 1 | 同上，但是第二組基準換出來的，而且第一組換同樣的值時回一樣的狀態碼（同一個問題） | 中等 | `@medium @known-issue` |
+| 2 | 端點沒有確認過的基準列；或基準列的成功回應是快取給的（有 `Age` 標頭）而且帶查詢參數 | 次要 | `@minor @unconfirmed` |
 | 3 | 依賴列：已經確認，或說明有寫 | 重要 | `@important @regression` |
 | 3 | 依賴列：只靠命名或 Agent，API 也沒擋（未證實） | 次要 | `@minor` |
-| 4 | 基準列（DELETE 的「先建立再刪除」也算） | 重要 | `@important @regression` |
-| 5 | 單一參數的邊界值 | 中等，排在中等最前面 | `@medium` |
+| 4 | 第一組基準列（DELETE 的「先建立再刪除」也算） | 重要 | `@important @regression` |
+| 4 | 第二組基準列 | 中等，排在中等最前面 | `@medium` |
+| 5 | 單一參數的邊界值 | 中等 | `@medium` |
 | 6 | 必填缺失、資源不存在 | 中等 | `@medium` |
-| 7 | 正向的組合列（兩個以上的值和基準列不同） | 中等，排在邊界值後面 | `@medium` |
+| 7 | 正向的組合列（兩個以上的值和自己的基準列不同） | 中等 | `@medium` |
 | 8 | 其他合法類別、異常值、body 形狀 | 次要 | `@minor` |
+| — | 跨服務測試（微服務版，`ServiceDependencyGraph`） | 重要 | `@important @regression @cross-service` |
+
+**同一個等級裡的順序：** 第二組基準列最前面，接著第一組換出來的列，再來第二組換出來的列；每一組裡邊界值在前。
+
+**例子（選課系統 `GET /api/students`，第一組基準 2, 20, CS, 2；第二組 1, 50, EE, 1）：**
+
+| page, size, department, grade | 說明 | 等級 |
+|---|---|---|
+| 2, 20, CS, 2 | 第一組基準列 | 重要 |
+| 1, 50, EE, 1 | 第二組基準列 | 中等（最前面） |
+| 0, 20, CS, 2 | 第一組，page 邊界值 | 中等 |
+| 2, 20, CS, 5 | 第一組，grade 邊界值 | 中等 |
+| 1, 50, EE, 5 | 第二組，grade 邊界值 | 中等（排在第一組後面） |
+| 2, 20, notInEnumValue, 2 | 第一組，異常值 | 次要 |
+| 1, 50, notInEnumValue, 1 | 第二組，異常值 | 次要 |
+
+這個例子用 12-10 產生的 `students.feature` 拿掉標籤、照新規則重新分級確認過（2026-12-20）。
 
 **用法：**
 
@@ -290,7 +316,7 @@
 
 | 開關 | 預設 | 用途 |
 |---|---|---|
-| `latga.combination` | `mbcc` | 多個基準列（`latga.mbcc.bases`，預設 2），各自一次換一個值，正向列和負向列都套（Ammann & Offutt 1994）；`bcc`：一個基準列，一次只換一個值；`pairwise`：全部欄位兩兩組合（IPOG 式貪婪演算法，Lei et al. 2007，對照組）；`all`：全部組合，超過 50 組的端點改用 BCC |
+| `latga.combination` | `mbcc` | 多個基準列（`latga.mbcc.bases`，預設 2），各自一次換一個值，正向列和負向列都套（MBCC：Offutt & Alluri 2014；BCC：Ammann & Offutt 1994）；`bcc`：一個基準列，一次只換一個值；`pairwise`：全部欄位兩兩組合（IPOG 式貪婪演算法，Lei et al. 2007，對照組）；`all`：全部組合，超過 50 組的端點改用 BCC |
 | `latga.dependencies.enabled` | `true` | `false`：不找參數依賴，就是「只有 BCC」組 |
 | `latga.levels.enabled` | `true` | `false`：不分級，給 APFD 實驗的「原本順序」 |
 | `latga.quickcheck.enabled` | `false` | 另外輸出 `_quick.feature` |

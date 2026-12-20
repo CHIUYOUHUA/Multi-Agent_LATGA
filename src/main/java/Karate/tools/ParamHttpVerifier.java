@@ -75,6 +75,10 @@ public final class ParamHttpVerifier {
         public boolean skipped;
         /** 端點 → 真的被 API 接受的基準列；精簡合併時補值用。找不到基準列的端點不在這裡 */
         public final Map<String, Map<String, String>> bases = new LinkedHashMap<>();
+        /** 端點 → 全部確認過的基準列，依順序（第一個就是 bases 裡的那個，MBCC 的其他基準列接在後面）；分等級時用 */
+        public final Map<String, List<Map<String, String>>> allBases = new LinkedHashMap<>();
+        /** 基準列的成功回應是快取給的（有 Age 標頭），查詢參數沒有真的被檢查過：這些端點的基準列算沒確認 */
+        public final Set<String> cachedBases = new LinkedHashSet<>();
         /** 找到的參數依賴和驗證結果（寫進指標檔） */
         public final List<Map<String, Object>> dependencies = new ArrayList<>();
         /** 其他種類依賴的候選（Requires 等），這一版不產生測試列 */
@@ -90,7 +94,9 @@ public final class ParamHttpVerifier {
     /** 符合 Swagger 卻被拒絕的一列。 */
     public record Rejected(String endpointKey, Map<String, String> values, String param, int status, String response) {}
 
-    private record Resp(int status, String body) {
+    /** @param cached 回應有 Age 標頭而且大於 0：是快取給的，API 這次可能沒有真的檢查參數 */
+    private record Resp(int status, String body, boolean cached) {
+        Resp(int status, String body) { this(status, body, false); }
         boolean ok()      { return status >= 200 && status < 300; }
         boolean client()  { return status >= 400 && status < 500; }
         boolean server()  { return status >= 500; }
@@ -127,6 +133,8 @@ public final class ParamHttpVerifier {
     /** POST 確認會成功的參數，用來建立給 DELETE 刪的資料 */
     private final Map<String, Map<String, String>> postBases = new HashMap<>();
     private Report report;
+    /** 最近一次成功（2xx）的回應是不是快取給的 */
+    private boolean lastOkCached;
     private long deadline;
     /** 還留著的、測試建立的資源：POST 端點 → {DELETE 的網址, id} */
     private final Map<String, String[]> liveCreated = new LinkedHashMap<>();
@@ -186,7 +194,19 @@ public final class ParamHttpVerifier {
         this.baseUrl = baseUrl == null ? null : baseUrl.replaceAll("/+$", "");
     }
 
+    /** 微服務：參照的資料在別的服務，那邊現在真的存在的值（服務相依圖）；單一服務時是空的。 */
+    private List<Karate.micro.RelatedValues.Source> related = List.of();
+
+    public void setRelated(List<Karate.micro.RelatedValues.Source> related) {
+        this.related = related == null ? List.of() : List.copyOf(related);
+    }
+
+    /** 微服務平行產生時，整批驗證排隊送（見 {@link Karate.micro.RequestGate}）。 */
     public Report verify(ParamTable input) {
+        return Karate.micro.RequestGate.call(() -> verifyNow(input));
+    }
+
+    private Report verifyNow(ParamTable input) {
         report = new Report();
         singleResults.clear();
         comboTested.clear();
@@ -453,7 +473,14 @@ public final class ParamHttpVerifier {
         }
 
         if (base != null && "POST".equals(ep.method)) postBases.put(ep.key, base);
-        if (base != null) report.bases.put(ep.key, new LinkedHashMap<>(base));
+        if (base != null) {
+            report.bases.put(ep.key, new LinkedHashMap<>(base));
+            report.allBases.put(ep.key, new ArrayList<>(List.of(new LinkedHashMap<>(base))));
+            if (lastOkCached && hasQuery(ep, base)) {
+                report.cachedBases.add(ep.key);
+                report.unresolved.add(ep.key + "：基準列的成功回應是快取給的（Age 標頭），查詢參數不算確認，這個端點的案例分級時當成基準列未確認");
+            }
+        }
 
         // 整段 body 的列是物件規則用典型值組的；換成基準列的值，才是因為形狀被拒絕，不是因為 id 不存在
         if (base != null) {
@@ -497,7 +524,7 @@ public final class ParamHttpVerifier {
         // 5. 參數之間的依賴：A=B、A 比 B 大一格
         verifyDependencies(ep, base);
 
-        // 6. MBCC：其他基準列也各自一次換一個值，正向列和負向列都套（Ammann & Offutt 1994）
+        // 6. MBCC：其他基準列也各自一次換一個值，正向列和負向列都套（MBCC：Offutt & Alluri 2014）
         if (combination == Combinations.Mode.MBCC && base != null) moreBases(ep, base, positive, negative, done, confirmedNeg);
     }
 
@@ -517,6 +544,7 @@ public final class ParamHttpVerifier {
             }
             bases.add(other);
             report.mbccBases.add(ep.key + " " + other);
+            report.allBases.computeIfAbsent(ep.key, k -> new ArrayList<>(List.of(new LinkedHashMap<>(first)))).add(new LinkedHashMap<>(other));
             if (!hasRow(ep.key, TestRow.POSITIVE, other)) {
                 report.table.add(new TestRow(ep.key, TestRow.POSITIVE, other, "", MBCC, false));
                 report.confirmed++;
@@ -542,6 +570,17 @@ public final class ParamHttpVerifier {
         }
     }
 
+    /** 成功、而且不是快取給的；有查詢參數的請求拿到快取的 2xx，不能證明這些參數被接受（快取常常不看查詢參數） */
+    private static boolean freshOk(SwaggerSpec.Endpoint ep, Resp r, Map<String, String> values) {
+        return r.ok() && !(r.cached() && hasQuery(ep, values));
+    }
+
+    private static boolean hasQuery(SwaggerSpec.Endpoint ep, Map<String, String> values) {
+        for (ParamConstraint p : ParamRowValidator.rowParams(ep))
+            if ("query".equals(p.in) && values.containsKey(p.name) && !SpecialValues.MISSING.equals(values.get(p.name))) return true;
+        return false;
+    }
+
     /** MBCC 產生的列的來源 */
     public static final String MBCC = "mbcc";
 
@@ -564,7 +603,7 @@ public final class ParamHttpVerifier {
         Map<String, String> all = new LinkedHashMap<>(first);
         all.putAll(alternatives);
         all = relations(ep, all, null);
-        if (ParamDependencies.violated(ep, dependencies, all) == null && !bases.contains(all) && send(ep, all).ok()) return all;
+        if (ParamDependencies.violated(ep, dependencies, all) == null && !bases.contains(all) && freshOk(ep, send(ep, all), all)) return all;
 
         Map<String, String> current = new LinkedHashMap<>(first);
         for (Map.Entry<String, String> e : alternatives.entrySet()) {
@@ -573,7 +612,7 @@ public final class ParamHttpVerifier {
             candidate.put(e.getKey(), e.getValue());
             candidate = relations(ep, candidate, e.getKey());
             if (ParamDependencies.violated(ep, dependencies, candidate) != null) continue;
-            if (send(ep, candidate).ok()) current = new LinkedHashMap<>(candidate);
+            if (freshOk(ep, send(ep, candidate), candidate)) current = new LinkedHashMap<>(candidate);
         }
         return bases.contains(current) ? null : current;
     }
@@ -1265,7 +1304,7 @@ public final class ParamHttpVerifier {
             if (!needsInput) send(ep, Map.of());
         }
         // 微服務：參照的資料在別的服務（服務相依圖），取那邊現在真的存在的值；單一服務時沒有
-        for (Karate.micro.RelatedValues.Source s : Karate.micro.RelatedValues.current())
+        for (Karate.micro.RelatedValues.Source s : related)
             for (String v : s.values()) addHarvest(SkeletonMerger.fuzzy(s.param()), v);
     }
 
@@ -1349,6 +1388,10 @@ public final class ParamHttpVerifier {
 
     /** 驗證結束後再送一列，Agent 重打和驗收用；建立的資料一樣會清掉。 */
     public int statusOf(TestRow row) {
+        return Karate.micro.RequestGate.call(() -> statusNow(row));
+    }
+
+    private int statusNow(TestRow row) {
         SwaggerSpec.Endpoint ep = spec.endpoint(row.endpointKey());
         currentEndpoint = ep;
         Resp resp = send(ep, row.values());
@@ -1378,7 +1421,9 @@ public final class ParamHttpVerifier {
                 rememberCreated(ep, resp.body());
                 if ("PUT".equals(ep.method)) restoreOriginal(ep, buildUrl(ep, values));
             }
-            return new Resp(resp.statusCode(), resp.body());
+            boolean cached = resp.headers().firstValue("Age").map(a -> a.trim().matches("\\d+") && Long.parseLong(a.trim()) > 0).orElse(false);
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) lastOkCached = cached;
+            return new Resp(resp.statusCode(), resp.body(), cached);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new Resp(-1, "interrupted");

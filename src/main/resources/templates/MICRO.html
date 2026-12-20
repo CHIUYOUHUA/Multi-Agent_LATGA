@@ -29,6 +29,9 @@
         .target-chip.running { background: #cfe2ff; color: #084298; }
         .target-chip.done { background: #d1e7dd; color: #0f5132; }
         .help { font-size: .85rem; color: #6c757d; }
+        #sdgTable td { vertical-align: top; font-size: .85rem; }
+        #sdgTable code { white-space: pre-wrap; word-break: break-all; }
+        #sdgTable tr.rejected { color: #adb5bd; }
     </style>
 </head>
 <body class="bg-light">
@@ -73,10 +76,30 @@
                     <div class="col-md-6">
                         <label class="form-label fw-semibold" for="sdg">Service dependency graph (SDG) <span class="text-muted fw-normal">optional</span></label>
                         <input class="form-control" type="file" id="sdg" accept=".json">
-                        <div class="help">Which service uses which parameter to refer to another service's data. Without it, LATGA infers references from names (studentId ↔ /students/{studentId}).</div>
+                        <div class="help">Which service uses which parameter to refer to another service's data. Without it, cross-service tests are skipped. No SDG? Generate one with AI below.</div>
                     </div>
                 </div>
                 <div id="fileSummary" class="mt-3"></div>
+            </div>
+        </div>
+
+        <!-- AI 生成 SDG（使用者沒有 SDG 時） -->
+        <div class="card mb-4 border-warning" id="sdgCard">
+            <div class="card-body">
+                <h5 class="card-title"><i class="fas fa-magic text-warning me-2"></i>No SDG? Generate one with AI <span class="text-muted fw-normal fs-6">optional</span></h5>
+                <div class="help mb-2">Upload the system's source code. AI reads it to find which service calls which, using the service Swaggers and ODG from step 1.
+                    LATGA then checks every dependency: the operation, parameter and resource must be in the Swaggers, and the quoted code must really be in the file.
+                    <b>This step reads source code (white-box).</b> The generated tests still only use the Swaggers.</div>
+                <div class="row g-2 align-items-end">
+                    <div class="col-md-8">
+                        <label class="form-label fw-semibold" for="source">Project source code <span class="text-muted fw-normal">(.zip, or several files)</span></label>
+                        <input class="form-control" type="file" id="source" multiple>
+                    </div>
+                    <div class="col-md-4 d-grid">
+                        <button type="button" class="btn btn-warning" id="sdgBtn"><i class="fas fa-magic me-1"></i>Generate SDG</button>
+                    </div>
+                </div>
+                <div id="sdgResult" class="mt-3"></div>
             </div>
         </div>
 
@@ -135,6 +158,7 @@
         refresh();
     }));
     ['gateway', 'services', 'odg', 'sdg'].forEach(id => $(id).addEventListener('change', refresh));
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
     function serviceName(file) {
         let n = file.replace(/\.(json|ya?ml)$/i, '').replace(/^(openapi|swagger)[-_.]?/i, '').replace(/[-_.]?(openapi|swagger)$/i, '');
@@ -162,18 +186,93 @@
         for (const f of $('services').files) rows.push(row(serviceName(f.name), f.name));
         if ($('odg').files.length) rows.push(row('ODG', $('odg').files[0].name, 'secondary'));
         rows.push($('sdg').files.length ? row('SDG', $('sdg').files[0].name, 'warning text-dark')
-            : row('SDG', $('services').files.length >= 2 ? 'none — infer from names' : 'none — needs 2+ service Swaggers', 'light text-dark'));
+            : row('SDG', 'none — cross-service tests are skipped', 'light text-dark'));
         const p = problems();
         const plan = plannedTargets();
         $('fileSummary').innerHTML = rows.join('')
-            + (plan.length ? `<div class="mt-2 small">Will generate: <b>${plan.join(', ')}</b>${$('services').files.length >= 2 || $('sdg').files.length ? ' + <b>' + (target === 'both' ? 'cross-service (via gateway) + cross-service-direct' : 'cross-service') + '</b>' : ''}</div>` : '')
+            + (plan.length ? `<div class="mt-2 small">Will generate: <b>${plan.join(', ')}</b>${$('sdg').files.length ? ' + <b>' + (target === 'both' ? 'cross-service (via gateway) + cross-service-direct' : 'cross-service') + '</b>' : ''}</div>` : '')
             + p.map(x => `<div class="text-danger small mt-1"><i class="fas fa-exclamation-circle"></i> ${x}</div>`).join('');
         $('runBtn').disabled = p.length > 0;
         setStep(p.length ? 1 : 2);
     }
 
     function row(label, name, color = 'primary') {
-        return `<div class="file-row"><span class="badge bg-${color}">${label}</span><span>${name}</span></div>`;
+        return `<div class="file-row"><span class="badge bg-${color}">${esc(label)}</span><span>${esc(name)}</span></div>`;
+    }
+
+    // ── AI 生成 SDG ──
+    let sdgEdges = [];
+    const STATUS = {confirmed: ['success', 'Confirmed'], suspicious: ['warning text-dark', 'Suspicious'], rejected: ['secondary', 'Rejected']};
+
+    $('sdgBtn').addEventListener('click', async () => {
+        const need = [];
+        if ($('services').files.length < 2) need.push('Select 2+ service Swaggers in step 1.');
+        if (!$('source').files.length) need.push('Select the source code (.zip or files).');
+        if (need.length) { $('sdgResult').innerHTML = need.map(x => `<div class="text-danger small"><i class="fas fa-exclamation-circle"></i> ${esc(x)}</div>`).join(''); return; }
+        const form = new FormData();
+        for (const f of $('services').files) form.append('services', f);
+        if ($('odg').files.length) form.append('odg', $('odg').files[0]);
+        for (const f of $('source').files) form.append('source', f);
+        $('sdgBtn').disabled = true;
+        $('sdgResult').innerHTML = '<div class="help"><i class="fas fa-spinner fa-spin me-1"></i>AI is reading the source code (about a minute)…</div>';
+        try {
+            const r = await fetch('/api/latga/micro/sdg', {method: 'POST', body: form});
+            const j = await r.json();
+            if (!r.ok) throw new Error(j.error || r.statusText);
+            showSdg(j);
+        } catch (e) {
+            $('sdgResult').innerHTML = `<div class="alert alert-danger mb-0"><i class="fas fa-times-circle me-2"></i>${esc(e.message)}</div>`;
+        } finally {
+            $('sdgBtn').disabled = false;
+        }
+    });
+
+    function showSdg(j) {
+        sdgEdges = j.edges;
+        const count = s => j.edges.filter(e => e.status === s).length;
+        const rows = j.edges.map((e, i) => {
+            const [color, label] = STATUS[e.status];
+            const ev = e.dependency.evidence || {};
+            return `<tr class="${e.status}">
+                <td><input class="form-check-input" type="checkbox" data-edge="${i}" ${e.status === 'confirmed' ? 'checked' : ''} ${e.status === 'rejected' ? 'disabled' : ''}></td>
+                <td><span class="badge bg-${color}">${label}</span><div class="help">${e.kind}</div></td>
+                <td>${esc(e.describe)}<div class="help">${esc(e.reason)}</div></td>
+                <td><div class="help">${esc(ev.file)}</div><code>${esc(ev.quote)}</code></td></tr>`;
+        }).join('');
+        $('sdgResult').innerHTML = `
+            <div class="small mb-2"><b>${count('confirmed')}</b> confirmed, <b>${count('suspicious')}</b> suspicious (quoted code not found — check before using), <b>${count('rejected')}</b> rejected (not in the Swaggers).
+                Read ${j.filesUsed.length} files in ${j.seconds} s.</div>
+            ${j.notes.map(n => `<div class="text-danger small">${esc(n)}</div>`).join('')}
+            <div class="table-responsive"><table class="table table-sm" id="sdgTable">
+                <thead><tr><th></th><th>Check</th><th>Dependency</th><th>Evidence in the code</th></tr></thead><tbody>${rows}</tbody></table></div>
+            <details class="help mb-2"><summary>Files read (${j.filesUsed.length}) and skipped (${j.filesSkipped.length})</summary>
+                <div>${j.filesUsed.map(esc).join('<br>')}</div><div class="mt-1 text-muted">${j.filesSkipped.map(esc).join('<br>')}</div></details>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-success btn-sm" id="sdgUse"><i class="fas fa-check me-1"></i>Use the checked ones as the SDG</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="sdgDownload"><i class="fas fa-download me-1"></i>Download sdg.json</button>
+            </div>`;
+        $('sdgUse').addEventListener('click', () => {
+            const dt = new DataTransfer();
+            dt.items.add(new File([checkedSdg()], 'sdg.json', {type: 'application/json'}));
+            $('sdg').files = dt.files;
+            refresh();
+            $('sdgUse').innerHTML = '<i class="fas fa-check me-1"></i>Set as the SDG in step 1';
+        });
+        $('sdgDownload').addEventListener('click', () => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([checkedSdg()], {type: 'application/json'}));
+            a.download = 'sdg.json';
+            a.click();
+        });
+    }
+
+    /** 使用者勾選的相依組成 SDG 檔（格式和自己寫的一樣，多了 evidence）。 */
+    function checkedSdg() {
+        const picked = [...document.querySelectorAll('[data-edge]')].filter(c => c.checked).map(c => sdgEdges[Number(c.dataset.edge)]);
+        return JSON.stringify({
+            description: `Generated by LATGA from the source code with AI (white-box), ${picked.length} dependencies checked by the user.`,
+            dependencies: picked.map(e => e.dependency)
+        }, null, 2);
     }
 
     function setStep(active) {
@@ -215,34 +314,54 @@
             track(s.progress);
             if (s.done) {
                 clearInterval(pollTimer);
-                if (s.error) fail(s.error); else finish(jobId);
+                if (s.error) fail(s.error); else finish(jobId, s.counts);
             }
         }, 3000);
     }
 
     /** 從進度訊息看出現在在哪一步、哪個對象 */
     function track(lines) {
-        let running = null;
+        const running = new Set();   // 平行產生：好幾個對象同時在跑
         const done = new Set();
         let cross = false;
         for (const l of lines) {
             const m = l.match(/^\[\d+\/\d+] 產生 (\S+) 的測試/);
-            if (m) running = m[1];
+            if (m) running.add(m[1]);
             const d = l.match(/^\s+(\S+) 完成：/);
-            if (d) { done.add(d[1]); running = null; }
+            if (d) { done.add(d[1]); running.delete(d[1]); }
             if (l.includes('服務相依圖')) cross = true;
         }
         document.querySelectorAll('[data-chip]').forEach(c => {
             const t = c.dataset.chip;
-            c.className = 'target-chip' + (done.has(t) ? ' done' : t === running ? ' running' : '');
-            c.querySelector('i').className = done.has(t) ? 'fas fa-check' : t === running ? 'fas fa-spinner fa-spin' : 'far fa-circle';
+            c.className = 'target-chip' + (done.has(t) ? ' done' : running.has(t) ? ' running' : '');
+            c.querySelector('i').className = done.has(t) ? 'fas fa-check' : running.has(t) ? 'fas fa-spinner fa-spin' : 'far fa-circle';
         });
         setStep(cross ? 4 : 3);
     }
 
-    function finish(jobId) {
+    /** 每份腳本的案例數：各服務是重要、中等、次要；跨服務是每一條參照幾個。 */
+    function countsTable(c) {
+        if (!c || !c.scripts) return '';
+        const rows = c.scripts.map(s => {
+            if (s.relations) {
+                const withCases = s.relations.filter(r => r.cases > 0).length;
+                const rel = s.relations.map(r => `<li><b>${r.cases}</b> — ${esc(r.relation)}${r.note ? `<div class="help">${esc(r.note)}</div>` : ''}</li>`).join('');
+                return `<tr><td class="text-nowrap"><code>${esc(s.script)}</code></td><td class="text-end"><b>${s.cases}</b></td>
+                    <td colspan="3">${withCases} relation${withCases === 1 ? '' : 's'} with cases<ul class="mb-0 small">${rel}</ul></td></tr>`;
+            }
+            const l = s.levels || {};
+            return `<tr><td class="text-nowrap"><code>${esc(s.script)}</code></td><td class="text-end"><b>${s.cases}</b></td>
+                <td class="text-end">${l.important ?? ''}</td><td class="text-end">${l.medium ?? ''}</td><td class="text-end">${l.minor ?? ''}</td></tr>`;
+        }).join('');
+        return `<div class="table-responsive mt-3"><table class="table table-sm" id="countsTable">
+            <thead><tr><th>Script</th><th class="text-end">Cases</th><th class="text-end">Important</th><th class="text-end">Medium</th><th class="text-end">Minor</th></tr></thead>
+            <tbody>${rows}</tbody><tfoot><tr><th>Total</th><th class="text-end">${c.total}</th><th colspan="3"></th></tr></tfoot></table></div>`;
+    }
+
+    function finish(jobId, counts) {
         setStep(5);
         $('result').innerHTML = `<a class="btn btn-success" href="/api/latga/micro/result/${jobId}"><i class="fas fa-download me-2"></i>Download tests (zip)</a>
+            ${countsTable(counts)}
             <div class="help mt-2">One .feature per target (gateway, each service, cross-service, and cross-service-direct when testing both) and summary.json. Run them with Karate. Run the same tests on a correct and a faulty build, then <code>Karate.micro.Localization</code> tells gateway faults from service faults.</div>`;
         $('runBtn').disabled = false;
         document.querySelectorAll('#steps li').forEach(li => li.classList.add('done'));

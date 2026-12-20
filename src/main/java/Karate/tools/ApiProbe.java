@@ -26,6 +26,11 @@ public final class ApiProbe {
     /** @return 給 Agent 看的結果；不能試的時候以 ERROR: 開頭 */
     public static String send(SwaggerSpec spec, SwaggerSpec.Endpoint ep, Map<String, String> pathValues,
                               Map<String, String> query, String body) {
+        return Karate.micro.RequestGate.call(() -> sendNow(spec, ep, pathValues, query, body));
+    }
+
+    private static String sendNow(SwaggerSpec spec, SwaggerSpec.Endpoint ep, Map<String, String> pathValues,
+                                  Map<String, String> query, String body) {
         if ("DELETE".equals(ep.method)) return "ERROR: DELETE 會刪掉資料，不能試探";
         String base = spec.serverUrl();
         if (base == null) return "ERROR: Swagger 沒有絕對的 server URL，無法呼叫真實 API";
@@ -75,6 +80,10 @@ public final class ApiProbe {
 
     /** GET 一個沒有路徑參數的端點，回傳完整內容；失敗是 null。 */
     public static String getBody(SwaggerSpec spec, String path) {
+        return Karate.micro.RequestGate.call(() -> getBodyNow(spec, path));
+    }
+
+    private static String getBodyNow(SwaggerSpec spec, String path) {
         String base = spec.serverUrl();
         if (base == null) return null;
         try {

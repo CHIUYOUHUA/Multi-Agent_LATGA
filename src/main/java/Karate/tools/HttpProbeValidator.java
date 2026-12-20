@@ -111,6 +111,10 @@ public class HttpProbeValidator {
     // ════════════════════════════════════════════════════════════════════════
 
     public ProbeReport probe(String karateScript) {
+        return Karate.micro.RequestGate.call(() -> probeNow(karateScript));
+    }
+
+    private ProbeReport probeNow(String karateScript) {
         String baseUrl = extractBaseUrl(karateScript);
         if (baseUrl.isEmpty()) {
             System.out.println("  [HttpProbe] 無法找到 base URL，跳過探測");

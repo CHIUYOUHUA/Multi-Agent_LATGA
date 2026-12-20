@@ -46,6 +46,15 @@ public final class RunContext {
     public final java.util.Map<String, Karate.agent.Verdict> mergedVerdicts = new java.util.HashMap<>();
     /** B 線每個端點真的被 API 接受的基準列；精簡合併時補值用 */
     public volatile java.util.Map<String, java.util.Map<String, String>> paramBases = java.util.Map.of();
+    /** B 線每個端點全部的基準列（MBCC 有好幾個，第一個和 paramBases 一樣）；分等級時每一列和它自己的基準列比 */
+    public volatile java.util.Map<String, java.util.List<java.util.Map<String, String>>> paramBaseSets = java.util.Map.of();
+    /** 基準列的成功回應是快取給的端點：分等級時當成基準列未確認 */
+    public volatile java.util.Set<String> cachedBases = java.util.Set.of();
+    /** 微服務：參照的資料在別的服務，那邊現在真的存在的值；單一服務時是空的。 */
+    public volatile java.util.List<Karate.micro.RelatedValues.Source> relatedValues = java.util.List.of();
+    /** 存檔的內容和檔案（存檔失敗時檔案是 null），給微服務直接拿這一次的結果，不用去資料夾找最新的。 */
+    public volatile String savedScript;
+    public volatile java.nio.file.Path savedFile;
     /** B 線產生、還沒驗證完的參數表；B 線逾時的時候還有東西可以用 */
     public volatile Karate.tools.ParamTable generatedParams;
     /** B 線 HTTP 驗證完的參數表；分等級時用來認出依賴的列 */

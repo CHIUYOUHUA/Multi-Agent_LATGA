@@ -37,22 +37,7 @@ public final class RelatedValues {
     /** 一個參照：這個參數的真實值可以到 url（被參照的服務的列表）取。 */
     public record Source(String param, String service, String url, List<String> values) {}
 
-    /** 目前在產生的測試對象可以用的參照（一次只跑一個微服務工作，見決定 L8）。 */
-    private static volatile List<Source> current = List.of();
-
     private RelatedValues() {}
-
-    public static List<Source> current() {
-        return current;
-    }
-
-    public static void set(List<Source> sources) {
-        current = sources == null ? List.of() : List.copyOf(sources);
-    }
-
-    public static void clear() {
-        current = List.of();
-    }
 
     /**
      * 這個服務參照的資料，各到哪裡取。
@@ -130,6 +115,10 @@ public final class RelatedValues {
 
     /** 實際用的 GET。 */
     public static String get(String url) {
+        return RequestGate.call(() -> getNow(url));
+    }
+
+    private static String getNow(String url) {
         try {
             HttpResponse<String> r = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build().send(
                     HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(8)).GET().build(),

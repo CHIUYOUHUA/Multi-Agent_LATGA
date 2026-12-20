@@ -76,29 +76,32 @@ class MicroserviceTest {
         assertEquals(MicroTargets.Where.BOTH, MicroTargets.Where.parse(null));
     }
 
+    private static final String SDG = """
+            {"dependencies":[
+              {"from":"enrollments","operation":"POST /api/courses/{courseId}/enrollments","param":"studentId","to":"students","resource":"/api/students/{studentId}"},
+              {"from":"students","operation":"DELETE /api/students/{studentId}","to":"enrollments"}]}
+            """;
+
     @Test
-    void referenceIsInferredFromTheResourceIdName() {
-        ServiceDependencyGraph g = ServiceDependencyGraph.infer(specs());
-        assertEquals(1, g.edges().size());
+    void sdgFileHasReferencesAndCalls() {
+        ServiceDependencyGraph g = ServiceDependencyGraph.parse(SDG);
+        assertEquals(2, g.edges().size());
         ServiceDependencyGraph.Edge e = g.edges().get(0);
         assertEquals("enrollments", e.from());
         assertEquals("POST /api/courses/{courseId}/enrollments", e.operation());
         assertEquals("studentId", e.param());
         assertEquals("students", e.to());
         assertEquals("/api/students/{studentId}", e.resource());
+        assertEquals("reference", e.kind());
+        assertEquals("call", g.edges().get(1).kind());
     }
 
+    /** 基準列先找「服務名稱 操作」：兩個服務有同名操作時才不會拿錯。 */
     @Test
-    void sdgFileAddsCallsAndWinsOverInference() {
-        ServiceDependencyGraph file = ServiceDependencyGraph.parse("""
-                {"dependencies":[
-                  {"from":"enrollments","operation":"POST /api/courses/{courseId}/enrollments","param":"studentId","to":"students","resource":"/api/students/{studentId}"},
-                  {"from":"students","operation":"DELETE /api/students/{studentId}","to":"enrollments"}]}
-                """);
-        ServiceDependencyGraph all = file.plus(ServiceDependencyGraph.infer(specs()));
-        assertEquals(2, all.edges().size());
-        assertEquals("sdg", all.edges().get(0).source());
-        assertEquals("call", all.edges().get(1).kind());
+    void baseRowsOfTheServiceItselfComeFirst() {
+        Map<String, Map<String, String>> bases = Map.of("GET /x", Map.of("v", "gateway"), "students GET /x", Map.of("v", "students"));
+        assertEquals("students", ServiceDependencyGraph.base(bases, "students", "GET /x").get("v"));
+        assertEquals("gateway", ServiceDependencyGraph.base(bases, "courses", "GET /x").get("v"));
     }
 
     @Test
@@ -107,8 +110,8 @@ class MicroserviceTest {
         Map<String, Map<String, String>> bases = new LinkedHashMap<>();
         bases.put("POST /api/students", Map.of("studentId", "B12345678", "name", "a"));
         bases.put("POST /api/courses/{courseId}/enrollments", Map.of("courseId", "2", "studentId", "B11000001"));
-        ServiceDependencyGraph g = ServiceDependencyGraph.infer(specs);
-        String f = g.feature(op -> specs.values().stream().filter(s -> s.endpoint(op) != null).findFirst().orElse(null),
+        ServiceDependencyGraph g = ServiceDependencyGraph.parse(SDG);
+        String f = g.feature((service, op) -> specs.get(service) != null && specs.get(service).endpoint(op) != null ? specs.get(service) : null,
                 Map.of("students", "http://localhost:9101", "enrollments", "http://localhost:9103"), bases, url -> 404);
         for (String tag : List.of("@ref-missing", "@ref-exists", "@ref-deleted", "@ref-in-use")) assertTrue(f.contains(tag), tag);
         assertTrue(f.contains("* set latgaBody.studentId = latgaRefId"));
@@ -116,6 +119,36 @@ class MicroserviceTest {
         assertTrue(f.contains("And path '/api/courses/2/enrollments/' + latgaCaller.enrollmentId"), "解除參照：刪掉剛建立的選課");
         assertTrue(f.contains("And path '/api/students/B12345678'"), "自己指定的學號：建立前先刪掉同一筆");
         assertTrue(g.notes().isEmpty(), g.notes().toString());
+    }
+
+    @Test
+    void crossServiceScriptStatesCasesPerRelation() {
+        Map<String, SwaggerSpec> specs = specs();
+        Map<String, Map<String, String>> bases = new LinkedHashMap<>();
+        bases.put("POST /api/students", Map.of("studentId", "B12345678", "name", "a"));
+        bases.put("POST /api/courses/{courseId}/enrollments", Map.of("courseId", "2", "studentId", "B11000001"));
+        String sdg = """
+                {"dependencies":[
+                  {"from":"enrollments","operation":"POST /api/courses/{courseId}/enrollments","param":"studentId","to":"students","resource":"/api/students/{studentId}"},
+                  {"from":"enrollments","operation":"POST /api/courses/{courseId}/enrollments","param":"nope","to":"students","resource":"/api/students/{studentId}"},
+                  {"from":"students","operation":"DELETE /api/students/{studentId}","to":"enrollments"}]}
+                """;
+        ServiceDependencyGraph.Generated g = ServiceDependencyGraph.parse(sdg).generate(
+                (service, op) -> specs.get(service) != null && specs.get(service).endpoint(op) != null ? specs.get(service) : null,
+                Map.of("students", "http://localhost:9101", "enrollments", "http://localhost:9103"), bases, url -> 404);
+        assertEquals(2, g.relations().size());
+        assertEquals(4, g.relations().get(0).cases(), "存在、剛刪除、不存在、被參照時不能刪");
+        assertEquals(0, g.relations().get(1).cases());
+        assertEquals("操作沒有這個參數", g.relations().get(1).note());
+        assertEquals(1, g.calls().size());
+        assertEquals(4, g.cases());
+        assertEquals(1, g.relationsWithCases());
+        assertEquals(4, Karate.tools.CaseCounts.levels(g.feature()).total(), "腳本裡的案例數和表頭一致");
+        assertTrue(g.feature().contains("  # 案例數：共 4 個，1 條參照（另外 1 條沒有產生）\n"), g.feature());
+        assertTrue(g.feature().contains("  #   關係 1：4 個　enrollments.POST /api/courses/{courseId}/enrollments 的 studentId → students"), g.feature());
+        assertTrue(g.feature().contains("  #   關係 2：0 個　"), g.feature());
+        assertTrue(g.feature().contains("  #   呼叫，只記錄、不產生測試：students.DELETE /api/students/{studentId} → enrollments（呼叫）"), g.feature());
+        assertEquals(4, g.feature().split(" 關係 1\n", -1).length - 1, "每個案例標出屬於哪一條關係");
     }
 
     @Test

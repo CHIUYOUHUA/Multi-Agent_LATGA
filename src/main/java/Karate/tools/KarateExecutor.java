@@ -437,7 +437,8 @@ public class KarateExecutor {
 
     // ═══════════════════════════════ Main execution ═══════════════════════════════
     public ExecutionResult validateSyntax(String content)              { return validateSyntax(content, "test"); }
-    public ExecutionResult validateSyntax(String content, String name) { return executeTest(content, name, config.getTestMode()); }
+    public ExecutionResult validateSyntax(String content, String name) { return executeTest(content, name, config.getTestMode()); }
+
     /** 這次執行的總時間上限；列數不同，需要的時間也不同。 */
     public void setExecuteTimeoutSeconds(int seconds) {
         config.executeTimeoutSeconds(seconds);
@@ -446,6 +447,12 @@ public class KarateExecutor {
 
     public ExecutionResult executeTest(String karateContent, String testName, TestMode testMode) {
         final TestMode mode = (testMode == null) ? config.getTestMode() : testMode;
+        // 真的送請求時，微服務平行產生要排隊（見 RequestGate）；只檢查語法不用
+        if (mode == TestMode.EXECUTE) return Karate.micro.RequestGate.call(() -> executeNow(karateContent, testName, mode));
+        return executeNow(karateContent, testName, mode);
+    }
+
+    private ExecutionResult executeNow(String karateContent, String testName, TestMode mode) {
         Path tempDir = null;
         ExecutionResult result = null;
         long startTime = System.currentTimeMillis();

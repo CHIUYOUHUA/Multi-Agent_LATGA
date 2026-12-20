@@ -137,6 +137,10 @@ public final class ParamTools {
 
     /** 修復 Agent 也會用到，程式碼只有一份。 */
     static String fetchRealValues(SwaggerSpec spec, String path) {
+        return Karate.micro.RequestGate.call(() -> fetchRealValuesNow(spec, path));
+    }
+
+    private static String fetchRealValuesNow(SwaggerSpec spec, String path) {
         if (spec == null) return "ERROR: 沒有 Swagger";
         String base = spec.serverUrl();
         if (base == null) return "ERROR: Swagger 沒有絕對的 server URL，無法呼叫真實 API";

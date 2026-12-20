@@ -17,6 +17,8 @@ public final class AgentPrompts {
     public static final String AGENT4_VERIFY = "agent4_verify";
     /** B 線：提出參數之間的大小關係（③），程式檢查欄位和型別後再用真實請求確認 */
     public static final String AGENT1_DEPENDENCY = "agent1_dependency";
+    /** 微服務：使用者沒有 SDG 時，讀專案程式提出服務之間的相依，程式檢查後才收 */
+    public static final String SDG_GENERATE = "sdg_generate";
 
     private AgentPrompts() {}
 

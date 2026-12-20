@@ -9,21 +9,22 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
  * 服務相依圖（Service Dependency Graph，Ma et al. 2018）：哪個服務的哪個操作，用哪個參數參照另一個服務的資源。
  *
- * <p>來源有兩種：
+ * <p>SDG 一定是一份檔案，來源有兩種：
  * <ol>
  *   <li>使用者給的 SDG 檔（像 RestTestGen 給 ODG 一樣，由系統的設定或程式產生）</li>
- *   <li>沒有給時用名稱推測：服務 A 的操作有參數 p，服務 B 有資源路徑 /x/{p}（最後一段剛好是 {p}），
- *       就當成 A 用 p 參照 B 的資源。只看名稱和結構，不寫死任何 API。</li>
+ *   <li>使用者沒有時，用「AI 生成 SDG」（{@link Karate.agent.SdgAgent}）：AI 讀專案程式提出相依，
+ *       程式檢查操作、參數、資源都在 Swagger 裡，引用的程式碼也真的在檔案裡，使用者確認後下載。
+ *       這一步讀了原始碼，是白箱資訊；產生測試的部分仍然只看 Swagger。</li>
  * </ol>
+ * 沒有 SDG 檔就不產生跨服務的測試（2026-12-20 起不再用名稱推測：名稱不同會漏，每個服務都叫 {id} 時會連錯）。
  *
  * <p>每一條「參照」產生的測試（Atlidakis et al. 2020 的 use-after-free 規則、Corradini et al. 2022 的錯誤情境）：
  * <ul>
@@ -86,70 +87,83 @@ public final class ServiceDependencyGraph {
         return new ServiceDependencyGraph(out);
     }
 
-    /** 沒有 SDG 檔時，用名稱推測參照（服務名稱 → 這個服務的 Swagger）。 */
-    public static ServiceDependencyGraph infer(Map<String, SwaggerSpec> services) {
-        // 每個服務的資源：最後一段是 {x} 的路徑 → x
-        Map<String, String[]> resources = new LinkedHashMap<>(); // 參數名稱 → {服務, 資源路徑}
-        for (Map.Entry<String, SwaggerSpec> s : services.entrySet())
-            for (String path : s.getValue().paths()) {
-                java.util.regex.Matcher m = java.util.regex.Pattern.compile("/\\{([^/}]+)}$").matcher(path);
-                if (m.find() && !path.substring(0, m.start()).contains("{")) resources.putIfAbsent(m.group(1), new String[]{s.getKey(), path});
-            }
-        List<Edge> out = new ArrayList<>();
-        for (Map.Entry<String, SwaggerSpec> s : services.entrySet())
-            for (SwaggerSpec.Endpoint ep : s.getValue().endpoints())
-                for (ParamConstraint p : ParamRowValidator.rowParams(ep)) {
-                    if (p.name.contains(".") || p.name.contains("[]")) continue;
-                    String[] r = resources.get(p.name);
-                    if (r == null || r[0].equals(s.getKey())) continue;
-                    out.add(new Edge(s.getKey(), ep.key, p.name, r[0], r[1], "reference", "name"));
-                }
-        return new ServiceDependencyGraph(out);
-    }
-
-    /** 兩個來源合在一起，同一條參照只留一條（SDG 檔優先）。 */
-    public ServiceDependencyGraph plus(ServiceDependencyGraph other) {
-        List<Edge> out = new ArrayList<>(edges);
-        Set<String> seen = new LinkedHashSet<>();
-        for (Edge e : edges) seen.add(e.operation() + "|" + e.param() + "|" + e.to());
-        for (Edge e : other.edges) if (seen.add(e.operation() + "|" + e.param() + "|" + e.to())) out.add(e);
-        return new ServiceDependencyGraph(out);
-    }
-
     // ═════════════════════════════════
     // 產生跨服務的 Karate 測試
     // ═════════════════════════════════
 
     /**
-     * @param specs     操作 → 有這個操作的 Swagger
+     * @param specs     （服務名稱, 操作）→ 有這個操作的 Swagger；先找那個服務自己的，兩個服務有同名操作時才不會拿錯
      * @param urls      服務名稱 → 要送去的 base URL（從 gateway 測時全部是 gateway）
-     * @param bases     操作 → 真的被 API 接受過的一列參數（B 線的基準列）
+     * @param bases     操作 → 真的被 API 接受過的一列參數（B 線的基準列）；「服務名稱 操作」的優先
      * @param getStatus 送 GET 回傳狀態碼，用來確認「不存在」的值真的不存在
      */
-    public String feature(Function<String, SwaggerSpec> specs, Map<String, String> urls,
+    public String feature(BiFunction<String, String, SwaggerSpec> specs, Map<String, String> urls,
                           Map<String, Map<String, String>> bases, Function<String, Integer> getStatus) {
-        StringBuilder f = new StringBuilder();
-        f.append("Feature: 跨服務測試（服務相依圖 SDG）\n\n");
-        f.append("  # 每一條參照產生：參照存在 → 2xx、剛刪除 → 4xx、不存在 → 4xx、被參照時不能刪 → 4xx 再解除後可以刪 → 2xx\n");
-        for (Edge e : edges) f.append("  # ").append(e.source().equals("sdg") ? "SDG 檔" : "名稱推測").append("：").append(e.describe()).append('\n');
-        f.append('\n');
-        int n = 0;
-        for (Edge e : edges) {
-            if (!"reference".equals(e.kind())) continue;
-            List<String> scenarios = scenarios(e, specs, urls, bases, getStatus);
-            for (String s : scenarios) f.append("  #SDG-").append(String.format("%03d", ++n)).append('\n').append(s).append('\n');
-        }
-        return f.toString();
+        return generate(specs, urls, bases, getStatus).feature();
     }
 
-    private List<String> scenarios(Edge e, Function<String, SwaggerSpec> specs, Map<String, String> urls,
+    /** 一條參照產生了幾個案例；note 是沒產生或少產生的原因（沒有就是 null）。 */
+    public record Relation(int number, Edge edge, int cases, String note) {
+        public String describe() {
+            return "關係 " + number + "：" + cases + " 個　" + edge.describe() + (note == null ? "" : "（" + note + "）");
+        }
+    }
+
+    /** 跨服務腳本和每一條參照的案例數。 */
+    public record Generated(String feature, List<Relation> relations, List<Edge> calls) {
+        public int cases() {
+            return relations.stream().mapToInt(Relation::cases).sum();
+        }
+
+        /** 有產生案例的參照條數。 */
+        public int relationsWithCases() {
+            return (int) relations.stream().filter(r -> r.cases() > 0).count();
+        }
+
+        /** 「共 11 個，3 條參照」。 */
+        public String describe() {
+            return "共 " + cases() + " 個，" + relationsWithCases() + " 條參照"
+                    + (relationsWithCases() < relations.size() ? "（另外 " + (relations.size() - relationsWithCases()) + " 條沒有產生）" : "");
+        }
+    }
+
+    public Generated generate(BiFunction<String, String, SwaggerSpec> specs, Map<String, String> urls,
+                              Map<String, Map<String, String>> bases, Function<String, Integer> getStatus) {
+        List<Relation> relations = new ArrayList<>();
+        List<Edge> calls = new ArrayList<>();
+        StringBuilder body = new StringBuilder();
+        int n = 0;
+        for (Edge e : edges) {
+            if (!"reference".equals(e.kind())) { calls.add(e); continue; }
+            int before = notes.size();
+            List<String> scenarios = scenarios(e, specs, urls, bases, getStatus);
+            int number = relations.size() + 1;
+            String note = notes.size() == before ? null : notes.subList(before, notes.size()).stream()
+                    .map(x -> x.startsWith(e.describe() + "：") ? x.substring(e.describe().length() + 1) : x)
+                    .collect(java.util.stream.Collectors.joining("；"));
+            relations.add(new Relation(number, e, scenarios.size(), note));
+            for (String s : scenarios)
+                body.append("  #SDG-").append(String.format("%03d", ++n)).append(" 關係 ").append(number).append('\n').append(s).append('\n');
+        }
+        Generated counts = new Generated("", relations, calls);
+        StringBuilder f = new StringBuilder();
+        f.append("Feature: 跨服務測試（服務相依圖 SDG）\n\n");
+        f.append("  # 案例數：").append(counts.describe()).append('\n');
+        for (Relation r : relations) f.append("  #   ").append(r.describe()).append('\n');
+        for (Edge c : calls) f.append("  #   呼叫，只記錄、不產生測試：").append(c.describe()).append('\n');
+        f.append("  # 每一條參照產生：參照存在 → 2xx、剛刪除 → 4xx、不存在 → 4xx、被參照時不能刪 → 4xx 再解除後可以刪 → 2xx\n\n");
+        f.append(body);
+        return new Generated(f.toString(), relations, calls);
+    }
+
+    private List<String> scenarios(Edge e, BiFunction<String, String, SwaggerSpec> specs, Map<String, String> urls,
                                    Map<String, Map<String, String>> bases, Function<String, Integer> getStatus) {
         List<String> out = new ArrayList<>();
-        SwaggerSpec callerSpec = specs.apply(e.operation());
+        SwaggerSpec callerSpec = specs.apply(e.from(), e.operation());
         SwaggerSpec.Endpoint caller = callerSpec == null ? null : callerSpec.endpoint(e.operation());
         String collection = e.resource().replaceAll("/\\{[^/}]+}$", "");
         String idName = e.resource().replaceAll("^.*/\\{([^/}]+)}$", "$1");
-        SwaggerSpec ownerSpec = specs.apply("POST " + collection);
+        SwaggerSpec ownerSpec = specs.apply(e.to(), "POST " + collection);
         SwaggerSpec.Endpoint create = ownerSpec == null ? null : ownerSpec.endpoint("POST " + collection);
         SwaggerSpec.Endpoint delete = ownerSpec == null ? null : ownerSpec.endpoint("DELETE " + e.resource());
         if (caller == null) { notes.add(e.describe() + "：Swagger 裡沒有這個操作"); return out; }
@@ -159,25 +173,26 @@ public final class ServiceDependencyGraph {
             notes.add(e.describe() + "：參照在路徑中間、後面還有別的資源 id，資料是巢狀的，這一版不產生");
             return out;
         }
-        Map<String, String> callerBase = bases.get(caller.key);
+        Map<String, String> callerBase = base(bases, e.from(), caller.key);
         if (callerBase == null) { notes.add(e.describe() + "：" + caller.key + " 沒有被 API 接受過的基準列"); return out; }
         String callerUrl = urls.getOrDefault(e.from(), urls.get(MicroTargets.GATEWAY));
         String ownerUrl = urls.getOrDefault(e.to(), urls.get(MicroTargets.GATEWAY));
-        String tags = "  @cross-service @sdg @target-cross-service";
+        // 跨服務的錯（例如剛刪除還被當成存在）只有這些案例抓得到，全部放重要、進回歸集
+        String tags = "  @important @regression @cross-service @sdg @target-cross-service";
 
         // 參照不存在：符合格式、但 B 查不到的值
-        String missing = missingValue(callerBase.get(ref.name), createdIdSample(create, bases, idName), e.resource(), idName, ownerUrl, getStatus);
+        String missing = missingValue(callerBase.get(ref.name), createdIdSample(create, bases, e.to(), idName), e.resource(), idName, ownerUrl, getStatus);
         if (missing != null) {
             out.add(tags + " @ref-missing\n  Scenario: [SDG] 參照不存在：" + caller.key + " 的 " + ref.name + " 用 " + e.to() + " 沒有的值\n"
                     + call(caller, callerBase, ref, "'" + esc(missing) + "'", callerUrl)
                     + "    Then assert responseStatus >= 400 && responseStatus < 500\n");
         } else notes.add(e.describe() + "：找不到確定不存在的值，沒有產生「參照不存在」");
 
-        if (create == null || bases.get(create.key) == null) {
+        if (create == null || base(bases, e.to(), create.key) == null) {
             notes.add(e.describe() + "：" + e.to() + " 沒有可以用的 POST " + collection + "，只產生「參照不存在」");
             return out;
         }
-        Map<String, String> createBase = bases.get(create.key);
+        Map<String, String> createBase = base(bases, e.to(), create.key);
 
         // 參照存在
         out.add(tags + " @ref-exists\n  Scenario: [SDG] 參照存在：" + caller.key + " 的 " + ref.name + " 用 " + e.to() + " 剛建立的資料\n"
@@ -212,6 +227,12 @@ public final class ServiceDependencyGraph {
             }
         } else notes.add(e.describe() + "：" + e.to() + " 沒有 DELETE " + e.resource() + "，沒有產生「剛刪除」和「被參照時不能刪」");
         return out;
+    }
+
+    /** 基準列：先找「服務名稱 操作」（那個服務自己確認過的），沒有再找只有操作的。 */
+    static Map<String, String> base(Map<String, Map<String, String>> bases, String service, String operation) {
+        Map<String, String> own = bases.get(service + " " + operation);
+        return own != null ? own : bases.get(operation);
     }
 
     /** 在被參照的服務建立一筆資料，id 放在 latgaRefId。學號這種自己指定的 id，先刪掉同一筆，避免上一次留下來。 */
@@ -317,9 +338,9 @@ public final class ServiceDependencyGraph {
         return name == null ? Map.of() : Map.of(name, expr);
     }
 
-    private static String createdIdSample(SwaggerSpec.Endpoint create, Map<String, Map<String, String>> bases, String idName) {
-        if (create == null || bases.get(create.key) == null) return null;
-        return bases.get(create.key).get(idName);
+    private static String createdIdSample(SwaggerSpec.Endpoint create, Map<String, Map<String, String>> bases, String service, String idName) {
+        Map<String, String> b = create == null ? null : base(bases, service, create.key);
+        return b == null ? null : b.get(idName);
     }
 
     /**

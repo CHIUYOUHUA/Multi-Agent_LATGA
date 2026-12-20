@@ -14,7 +14,7 @@ Behavioral Blackbox : 進一步透過 LLM 模擬前端互動流程，生成 Gher
 
 | 標籤 | 名稱 | 說明 |
 |---|---|---|
-| `v5-microservice-sdg` | 微服務黑箱測試 | 在雙線組合覆蓋上加入微服務測試：多份 Swagger（gateway＋每個服務）、從 gateway／各服務／兩種都送、服務相依圖（SDG）產生跨服務測試、錯誤定位（gateway 還是哪個服務）；前端 `/micro` 頁面；選課系統微服務版在 `demo/course-selection-micro`。說明在 `docs/微服務測試.md`。選課系統微服務版目前**沒有埋錯誤**（候選清單在 `docs/微服務錯誤候選清單.md`，討論後再埋）。main 的最新版本就是這一版 |
+| `v5-microservice-sdg` | 微服務黑箱測試 | 在雙線組合覆蓋上加入微服務測試：多份 Swagger（gateway＋每個服務）、從 gateway／各服務／兩種都送、服務相依圖（SDG，使用者提供；沒有時可以用頁面上的「AI 生成 SDG」讀專案程式產生）產生跨服務測試、錯誤定位（gateway 還是哪個服務）；前端 `/micro` 頁面；選課系統微服務版在 `demo/course-selection-micro`。說明在 `docs/微服務測試.md`。選課系統微服務版目前**沒有埋錯誤**（候選清單在 `docs/微服務錯誤候選清單.md`，討論後再埋）。main 的最新版本就是這一版 |
 | `v4-dual-line-mbcc` | 雙線組合覆蓋（原：現在的版本） | A 線（LLM 腳本骨架）與 B 線（參數表）並行；B 線用 MBCC＋參數依賴產生參數（`latga.combination=bcc` 可切回 BCC）並送真實請求驗證；Karate 引擎執行與修復；案例分級（`@important`、`@medium`、`@minor`）。說明在 `docs/` |
 | `v3-simple-repair` | 精簡修復（原：CMC 論文的版本） | 單一流程：LLM 產生腳本、LLM 修復、自寫的 HTTP 探測 |
 | `v2-exec-feedback` | 執行回饋修復（原：初階版本） | 加上程式修復與語法偵錯、LLM 修復、HTTP 探測、Swagger 完整度檢查與互動修復、等價劃分策略；修改 prompt 和前端 |
