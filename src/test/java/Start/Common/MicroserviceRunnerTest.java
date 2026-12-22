@@ -40,12 +40,14 @@ class MicroserviceRunnerTest {
     }
 
     @Test
-    void summaryAndLogListCasesPerScriptAndPerRelation() throws Exception {
+    void summaryAndLogListCasesPerEndpointAndPerDependencyEdge() throws Exception {
         com.fasterxml.jackson.databind.node.ObjectNode summary = (com.fasterxml.jackson.databind.node.ObjectNode)
                 new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
-                {"targets":[{"name":"students","scenarios":10,"levels":{"important":3,"medium":4,"minor":3}},
+                {"targets":[{"name":"students","scenarios":10,"levels":{"important":3,"medium":4,"minor":3},
+                             "endpoints":[{"endpoint":"GET /a","cases":6,"levels":{"important":2,"medium":2,"minor":2}},
+                                          {"endpoint":"POST /a","cases":4,"levels":{"important":1,"medium":2,"minor":1}}]},
                             {"name":"gateway","scenarios":5,"levels":{"important":1,"medium":2,"minor":2}}],
-                 "crossService":{"scenarios":{"cross-service":7},
+                 "crossService":{"scenarios":{"cross-service":7},"edgeCounts":{"total":4,"references":3,"calls":1},"calls":["a.GET /a → n（呼叫）"],
                    "relations":{"cross-service":[{"relation":"a 的 x → b /b/{x}","cases":4},
                                                  {"relation":"a 的 y → c /c/{y}","cases":3},
                                                  {"relation":"a 的 z → c /c/{z}","cases":0,"note":"不產生"}]}}}
@@ -56,8 +58,12 @@ class MicroserviceRunnerTest {
         assertEquals(22, c.path("total").asInt());
         assertEquals(3, c.path("scripts").size());
         assertEquals(3, c.path("scripts").get(2).path("relations").size());
-        assertTrue(log.contains("  students：10 個（重要 3、中等 4、次要 3）"), log.toString());
-        assertTrue(log.contains("  cross-service：7 個，2 條參照"), log.toString());
+        assertEquals(2, c.path("scripts").get(0).path("endpoints").size());
+        assertTrue(log.contains("  students：10 個（重要 3、中等 4、次要 3），2 個端點"), log.toString());
+        assertTrue(log.contains("    6 個：GET /a（重要 2、中等 2、次要 2）"), log.toString());
+        assertTrue(log.contains("  cross-service：7 個，4 條相依邊（參照 3、呼叫 1）"), log.toString());
+        assertTrue(log.contains("    0 個：a 的 z → c /c/{z}（不產生）"), log.toString());
+        assertTrue(log.contains("    0 個：a.GET /a → n（呼叫），只記錄、不產生測試"), log.toString());
         assertTrue(log.contains("    4 個：a 的 x → b /b/{x}"), log.toString());
         assertTrue(log.contains("  全部共 22 個"), log.toString());
     }

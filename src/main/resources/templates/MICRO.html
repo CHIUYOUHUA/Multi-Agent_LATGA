@@ -339,22 +339,27 @@
         setStep(cross ? 4 : 3);
     }
 
-    /** 每份腳本的案例數：各服務是重要、中等、次要；跨服務是每一條參照幾個。 */
+    /** 每份腳本的案例數：各服務列出每個端點（重要、中等、次要）；跨服務列出每一條相依邊。 */
     function countsTable(c) {
         if (!c || !c.scripts) return '';
         const rows = c.scripts.map(s => {
             if (s.relations) {
-                const withCases = s.relations.filter(r => r.cases > 0).length;
-                const rel = s.relations.map(r => `<li><b>${r.cases}</b> — ${esc(r.relation)}${r.note ? `<div class="help">${esc(r.note)}</div>` : ''}</li>`).join('');
-                return `<tr><td class="text-nowrap"><code>${esc(s.script)}</code></td><td class="text-end"><b>${s.cases}</b></td>
-                    <td colspan="3">${withCases} relation${withCases === 1 ? '' : 's'} with cases<ul class="mb-0 small">${rel}</ul></td></tr>`;
+                const n = s.edgeCounts || {};
+                const edge = (cases, text, note) => `<tr class="small"><td class="ps-4">${esc(text)}${note ? `<div class="help">${esc(note)}</div>` : ''}</td>
+                    <td class="text-end">${cases}</td><td colspan="3"></td></tr>`;
+                return `<tr class="table-light"><td><code>${esc(s.script)}</code></td><td class="text-end"><b>${s.cases}</b></td>
+                    <td colspan="3" class="small">${n.total ?? s.relations.length} dependency edges: ${n.references ?? s.relations.length} references, ${n.calls ?? 0} calls</td></tr>`
+                    + s.relations.map(r => edge(r.cases, r.relation, r.note)).join('')
+                    + (s.calls || []).map(c => edge(0, c, 'Call only: recorded, no test')).join('');
             }
-            const l = s.levels || {};
-            return `<tr><td class="text-nowrap"><code>${esc(s.script)}</code></td><td class="text-end"><b>${s.cases}</b></td>
-                <td class="text-end">${l.important ?? ''}</td><td class="text-end">${l.medium ?? ''}</td><td class="text-end">${l.minor ?? ''}</td></tr>`;
+            const cells = l => `<td class="text-end">${l.important ?? ''}</td><td class="text-end">${l.medium ?? ''}</td><td class="text-end">${l.minor ?? ''}</td>`;
+            const endpoints = s.endpoints || [];
+            return `<tr class="table-light"><td><code>${esc(s.script)}</code> <span class="help">${endpoints.length} endpoints</span></td>
+                <td class="text-end"><b>${s.cases}</b></td>${cells(s.levels || {})}</tr>`
+                + endpoints.map(e => `<tr class="small"><td class="ps-4">${esc(e.endpoint)}</td><td class="text-end">${e.cases}</td>${cells(e.levels || {})}</tr>`).join('');
         }).join('');
         return `<div class="table-responsive mt-3"><table class="table table-sm" id="countsTable">
-            <thead><tr><th>Script</th><th class="text-end">Cases</th><th class="text-end">Important</th><th class="text-end">Medium</th><th class="text-end">Minor</th></tr></thead>
+            <thead><tr><th>Script / endpoint / dependency edge</th><th class="text-end">Cases</th><th class="text-end">Important</th><th class="text-end">Medium</th><th class="text-end">Minor</th></tr></thead>
             <tbody>${rows}</tbody><tfoot><tr><th>Total</th><th class="text-end">${c.total}</th><th colspan="3"></th></tr></tfoot></table></div>`;
     }
 

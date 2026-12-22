@@ -62,7 +62,8 @@ public class MicroserviceRunner {
 
     /** 一個對象產生的結果。 */
     record TargetRun(Target target, String feature, Path metrics, long seconds, long queueMillis,
-                     List<Karate.micro.RelatedValues.Source> related, Karate.tools.CaseCounts.Levels levels) {}
+                     List<Karate.micro.RelatedValues.Source> related, Karate.tools.CaseCounts.Levels levels,
+                     List<Karate.tools.CaseCounts.Operation> endpoints) {}
 
     /** 一次微服務測試的結果。 */
     public record Result(Map<String, String> features, ObjectNode summary) {
@@ -118,7 +119,7 @@ public class MicroserviceRunner {
         for (TargetRun d : done) {
             Target t = d.target();
             features.put(t.name(), Karate.tools.CaseCounts.withHeader(tag(d.feature(), t.name()),
-                    Karate.tools.CaseCounts.header(d.levels())));
+                    Karate.tools.CaseCounts.header(d.levels(), d.endpoints())));
             ObjectNode r = runs.addObject();
             r.put("name", t.name());
             r.put("serverUrl", t.serverUrl());
@@ -127,6 +128,13 @@ public class MicroserviceRunner {
             r.put("queueSeconds", d.queueMillis() / 1000);
             r.put("scenarios", d.levels().total());
             r.set("levels", levelsJson(d.levels()));
+            ArrayNode endpoints = r.putArray("endpoints");
+            for (Karate.tools.CaseCounts.Operation e : d.endpoints()) {
+                ObjectNode o = endpoints.addObject();
+                o.put("endpoint", e.key());
+                o.put("cases", e.levels().total());
+                o.set("levels", levelsJson(e.levels()));
+            }
             ArrayNode rel = r.putArray("relatedValues");
             d.related().forEach(x -> rel.add(x.param() + " ← " + x.url() + "（" + x.values().size() + " 個）"));
             if (d.metrics() != null) {
@@ -211,10 +219,12 @@ public class MicroserviceRunner {
             Karate.KarateGeneratorGPT.Output o = generator.generate(files, prompt.isEmpty() ? null : prompt, related);
             if (o == null || o.feature() == null) throw new IllegalStateException(t.name() + " 沒有產生 .feature");
             Karate.tools.CaseCounts.Levels levels = Karate.tools.CaseCounts.levels(o.feature());
+            List<Karate.tools.CaseCounts.Operation> endpoints = Karate.tools.CaseCounts.byOperation(o.feature(),
+                    Karate.tools.SwaggerSpec.parse(t.swagger()));
             long seconds = (System.currentTimeMillis() - start) / 1000;
             long queue = Karate.micro.RequestGate.waitedMillis(t.name());
             say(progress, "  " + t.name() + " 完成：" + levels.describe() + "，" + seconds + " 秒（排隊等送請求 " + queue / 1000 + " 秒）");
-            return new TargetRun(t, o.feature(), o.metrics(), seconds, queue, related, levels);
+            return new TargetRun(t, o.feature(), o.metrics(), seconds, queue, related, levels, endpoints);
         } finally {
             Karate.micro.RequestGate.leave();
         }
@@ -273,6 +283,13 @@ public class MicroserviceRunner {
             for (Karate.tools.SwaggerSpec s : specs.values()) if (s.endpoint(op) != null) return s;
             return gatewaySpec != null && gatewaySpec.endpoint(op) != null ? gatewaySpec : null;
         };
+        ObjectNode edgeCounts = r.putObject("edgeCounts");   // 相依邊：參照會產生測試，呼叫只記錄
+        long references = graph.edges().stream().filter(e -> "reference".equals(e.kind())).count();
+        edgeCounts.put("total", graph.edges().size());
+        edgeCounts.put("references", references);
+        edgeCounts.put("calls", graph.edges().size() - references);
+        ArrayNode callList = r.putArray("calls");
+        graph.edges().stream().filter(e -> !"reference".equals(e.kind())).forEach(e -> callList.add(e.describe()));
         ObjectNode rows = r.putObject("scenarios");
         ObjectNode perRelation = r.putObject("relations");
         for (Map.Entry<String, Map<String, String>> v : variants.entrySet()) {
@@ -313,7 +330,7 @@ public class MicroserviceRunner {
 
     /**
      * 每份腳本的案例數放在 summary.counts（網頁的結果頁用這個），log 也寫一次。
-     * 各服務：總數和重要、中等、次要；跨服務：總數和每一條參照的案例數。
+     * 各服務：總數和重要、中等、次要，再列每個端點各幾個；跨服務：總數、幾條相依邊，和每一條的案例數。
      */
     static void counts(ObjectNode summary, java.util.function.Consumer<String> progress) {
         ObjectNode c = summary.putObject("counts");
@@ -324,9 +341,12 @@ public class MicroserviceRunner {
             o.put("script", t.path("name").asText());
             o.put("cases", t.path("scenarios").asInt());
             o.set("levels", t.path("levels"));
+            o.set("endpoints", t.path("endpoints"));
             com.fasterxml.jackson.databind.JsonNode l = t.path("levels");
-            log.add("  " + t.path("name").asText() + "：" + t.path("scenarios").asInt() + " 個（重要 " + l.path("important").asInt()
-                    + "、中等 " + l.path("medium").asInt() + "、次要 " + l.path("minor").asInt() + "）");
+            log.add("  " + t.path("name").asText() + "：" + t.path("scenarios").asInt() + " 個" + levelsText(l)
+                    + "，" + t.path("endpoints").size() + " 個端點");
+            for (com.fasterxml.jackson.databind.JsonNode e : t.path("endpoints"))
+                log.add("    " + e.path("cases").asInt() + " 個：" + e.path("endpoint").asText() + levelsText(e.path("levels")));
         }
         com.fasterxml.jackson.databind.JsonNode cross = summary.path("crossService");
         cross.path("scenarios").fields().forEachRemaining(v -> {
@@ -335,17 +355,26 @@ public class MicroserviceRunner {
             o.put("cases", v.getValue().asInt());
             com.fasterxml.jackson.databind.JsonNode rel = cross.path("relations").path(v.getKey());
             o.set("relations", rel);
-            long withCases = 0;
-            for (com.fasterxml.jackson.databind.JsonNode x : rel) if (x.path("cases").asInt() > 0) withCases++;
-            log.add("  " + v.getKey() + "：" + v.getValue().asInt() + " 個，" + withCases + " 條參照");
+            o.set("calls", cross.path("calls"));
+            com.fasterxml.jackson.databind.JsonNode edges = cross.path("edgeCounts");
+            o.set("edgeCounts", edges);
+            log.add("  " + v.getKey() + "：" + v.getValue().asInt() + " 個，" + edges.path("total").asInt() + " 條相依邊（參照 "
+                    + edges.path("references").asInt() + "、呼叫 " + edges.path("calls").asInt() + "）");
             for (com.fasterxml.jackson.databind.JsonNode x : rel)
-                log.add("    " + x.path("cases").asInt() + " 個：" + x.path("relation").asText());
+                log.add("    " + x.path("cases").asInt() + " 個：" + x.path("relation").asText()
+                        + (x.hasNonNull("note") ? "（" + x.path("note").asText() + "）" : ""));
+            for (com.fasterxml.jackson.databind.JsonNode x : cross.path("calls"))
+                log.add("    0 個：" + x.asText() + "，只記錄、不產生測試");
         });
         int all = 0;
         for (com.fasterxml.jackson.databind.JsonNode s : scripts) all += s.path("cases").asInt();
         c.put("total", all);
         log.add("  全部共 " + all + " 個");
         log.forEach(line -> say(progress, line));
+    }
+
+    private static String levelsText(com.fasterxml.jackson.databind.JsonNode l) {
+        return "（重要 " + l.path("important").asInt() + "、中等 " + l.path("medium").asInt() + "、次要 " + l.path("minor").asInt() + "）";
     }
 
     /** 服務相依圖：使用者給的 SDG 檔；沒有時是 null（不用名稱推測）。 */

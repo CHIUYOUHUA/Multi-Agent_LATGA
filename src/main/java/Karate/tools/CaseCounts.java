@@ -1,7 +1,9 @@
 package Karate.tools;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 算一份 .feature 有幾個測試案例，和重要、中等、次要各幾個。
@@ -26,6 +28,49 @@ public final class CaseCounts {
             s.append("）");
             return s.toString();
         }
+    }
+
+    /** 一個端點（「GET /api/students」）的案例數。 */
+    public record Operation(String key, Levels levels) {}
+
+    /** 對不到 Swagger 端點的案例放在這個名稱下面，各端點加起來才會等於總數。 */
+    public static final String OTHER = "其他（對不到 Swagger 的端點）";
+
+    /**
+     * 每個端點各有幾個案例，順序和 Swagger 一樣；沒有案例的端點也列出來（0 個）。
+     * 一個 Scenario 有好幾個請求時（先建立再刪除），算在最後一個請求的端點，和 {@link CaseLevels} 一樣。
+     */
+    public static List<Operation> byOperation(String feature, SwaggerSpec spec) {
+        Map<String, StringBuilder> blocks = new LinkedHashMap<>();
+        for (String key : spec.endpointKeys()) blocks.put(key, new StringBuilder());
+        for (String block : scenarios(feature)) {
+            List<ScriptCalls.Call> calls = ScriptCalls.parse(block);
+            ScriptCalls.Call last = calls.isEmpty() ? null : calls.get(calls.size() - 1);
+            SwaggerSpec.Endpoint ep = last == null ? null : spec.matchEndpoint(last.method(), last.path());
+            blocks.computeIfAbsent(ep == null ? OTHER : ep.key, k -> new StringBuilder()).append(block).append('\n');
+        }
+        List<Operation> out = new ArrayList<>();
+        blocks.forEach((key, text) -> out.add(new Operation(key, levels(text.toString()))));
+        return out;
+    }
+
+    /** 每個 Scenario 一段，包含它前面的標籤；Background 不算。 */
+    private static List<String> scenarios(String feature) {
+        String[] lines = feature.split("\n");
+        List<Integer> starts = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String s = lines[i].trim();
+            if (!s.startsWith("Scenario:") && !s.startsWith("Scenario Outline:")) continue;
+            int start = i;
+            while (start > 0 && lines[start - 1].trim().matches("|[#@].*")) start--;
+            starts.add(start);
+        }
+        List<String> out = new ArrayList<>();
+        for (int k = 0; k < starts.size(); k++) {
+            int end = k + 1 < starts.size() ? starts.get(k + 1) : lines.length;
+            out.add(String.join("\n", List.of(lines).subList(starts.get(k), end)));
+        }
+        return out;
     }
 
     public static Levels levels(String feature) {
@@ -76,6 +121,13 @@ public final class CaseCounts {
             if (l.unconfirmed() > 0) h.append("基準列沒確認 ").append(l.unconfirmed()).append(" 個");
             h.append('\n');
         }
+        return h.toString();
+    }
+
+    /** 同上，再加上每個端點各幾個。 */
+    public static String header(Levels l, List<Operation> operations) {
+        StringBuilder h = new StringBuilder(header(l));
+        for (Operation o : operations) h.append("  #   ").append(o.key()).append("：").append(o.levels().describe()).append('\n');
         return h.toString();
     }
 
